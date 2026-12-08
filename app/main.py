@@ -1,0 +1,574 @@
+"""НормаПад — Flet-интерфейс локального справочника нормативов.
+
+Запуск:
+    python app/main.py            # десктопное окно
+    python app/main.py --web      # веб-интерфейс (для отладки/превью)
+"""
+
+from __future__ import annotations
+
+import asyncio
+import os
+import sys
+from pathlib import Path
+
+import flet as ft
+
+# чтобы импорт нормai работал и при запуске из любого каталога
+sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
+
+from normai import APP_TITLE, __version__, config  # noqa: E402
+from normai.db import connect, stats  # noqa: E402
+from normai.rag import ask as rag_ask  # noqa: E402
+from normai.search.tokenizer import extract_codes, make_snippet  # noqa: E402
+
+STATUS_TITLES = {
+    "active": ("действует", ft.Colors.GREEN),
+    "cancelled": ("ОТМЕНЁН", ft.Colors.RED),
+    "unknown": ("статус не проверен", ft.Colors.GREY_400),
+}
+
+
+def _snack(page: ft.Page, text: str, ok: bool = True) -> None:
+    sb = ft.SnackBar(
+        content=ft.Text(text, color=ft.Colors.WHITE),
+        bgcolor=ft.Colors.GREEN if ok else ft.Colors.RED_400,
+    )
+    page.overlay.append(sb)
+    sb.open = True
+    page.update()
+
+
+def _dialog(page: ft.Page, dialog: ft.Control) -> None:
+    page.overlay.append(dialog)
+    dialog.open = True
+    page.update()
+
+
+def _close_dialog(page: ft.Page, dialog: ft.Control) -> None:
+    dialog.open = False
+    page.update()
+    try:
+        page.overlay.remove(dialog)
+    except ValueError:
+        pass
+
+
+class App:
+    def __init__(self, page: ft.Page):
+        self.page = page
+        self.conn = connect()
+        self.results: list = []
+        self.last_query = ""
+
+        # ---- виджеты ----
+        self.search_field = ft.TextField(
+            label="Запрос с площадки",
+            hint_text="напр.: глубина заложения фундамента, огнестойкость колонн…",
+            expand=True,
+            on_submit=self.on_search,
+            autofocus=True,
+        )
+        self.btn_search = ft.Button(
+            content="Найти", icon=ft.Icons.SEARCH, on_click=self.on_search
+        )
+        self.ai_switch = ft.Switch(label="ИИ-ответ", value=False, on_change=self.on_toggle_ai)
+        self.ai_state = ft.Text("LLM выключен — режим поиска", size=12, color=ft.Colors.GREY_600)
+        self.progress = ft.ProgressBar(visible=False, height=4)
+        self.results_col = ft.Column(spacing=10, expand=True)
+        self.stats_line = ft.Text("", size=12, color=ft.Colors.GREY_600)
+        self.answer_card = ft.Container(visible=False)
+
+        self._build_page()
+
+    # ------------------------------------------------------------------ UI
+    def _build_page(self) -> None:
+        page = self.page
+        page.title = f"{APP_TITLE} — нормы на площадке"
+        page.padding = 0
+        page.theme_mode = ft.ThemeMode.LIGHT
+        try:
+            page.window.width = 1100
+            page.window.height = 780
+            page.window.min_width = 380
+            page.window.min_height = 600
+        except Exception:  # noqa: BLE001 — веб/мобайл
+            pass
+
+        top = ft.Container(
+            bgcolor=ft.Colors.BLUE_700,
+            padding=ft.Padding.symmetric(vertical=14, horizontal=18),
+            content=ft.Row(
+                [
+                    ft.Icon(ft.Icons.GAVEL, color=ft.Colors.WHITE, size=26),
+                    ft.Text(
+                        APP_TITLE,
+                        size=20,
+                        weight=ft.FontWeight.BOLD,
+                        color=ft.Colors.WHITE,
+                        expand=True,
+                    ),
+                    ft.Text(
+                        f"v{__version__}",
+                        size=12,
+                        color=ft.Colors.BLUE_100,
+                    ),
+                    ft.IconButton(
+                        icon=ft.Icons.SETTINGS,
+                        icon_color=ft.Colors.WHITE,
+                        tooltip="Настройки",
+                        on_click=self.on_settings,
+                    ),
+                ],
+                vertical_alignment=ft.CrossAxisAlignment.CENTER,
+            ),
+        )
+
+        search_row = ft.Row(
+            [self.search_field, self.btn_search],
+            vertical_alignment=ft.CrossAxisAlignment.CENTER,
+        )
+
+        controls_row = ft.Row(
+            [
+                self.ai_switch,
+                self.ai_state,
+                ft.Container(expand=True),
+            ],
+            vertical_alignment=ft.CrossAxisAlignment.CENTER,
+        )
+
+        self.banner = ft.Container(
+            visible=False,
+            bgcolor=ft.Colors.AMBER_100,
+            padding=12,
+            border_radius=8,
+            content=ft.Text("", size=13, color=ft.Colors.AMBER_900),
+        )
+
+        body = ft.Column(
+            [
+                ft.Container(
+                    padding=ft.Padding.symmetric(vertical=16, horizontal=18),
+                    content=ft.Column(
+                        [
+                            search_row,
+                            controls_row,
+                            self.progress,
+                            self.banner,
+                            self.answer_card,
+                        ],
+                        spacing=10,
+                    ),
+                ),
+                ft.Divider(height=1),
+                ft.Container(
+                    content=self.results_col,
+                    expand=True,
+                    padding=ft.Padding.symmetric(vertical=4, horizontal=14),
+                ),
+            ],
+            expand=True,
+            spacing=0,
+        )
+
+        footer = ft.Container(
+            padding=ft.Padding.symmetric(vertical=10, horizontal=18),
+            bgcolor=ft.Colors.GREY_100,
+            content=ft.Column(
+                [
+                    self.stats_line,
+                    ft.Text(
+                        "Справочный характер: перед применением сверьтесь "
+                        "с официальной действующей редакцией документа.",
+                        size=11,
+                        color=ft.Colors.GREY_600,
+                    ),
+                ],
+                spacing=2,
+            ),
+        )
+
+        page.add(
+            ft.Column(
+                [top, body, footer],
+                expand=True,
+                spacing=0,
+            )
+        )
+        self.refresh_stats()
+        self.show_hint()
+
+    # ------------------------------------------------------------- helpers
+    def refresh_stats(self) -> None:
+        s = stats(self.conn)
+        self.stats_line.value = (
+            f"В базе: {s['documents']} док., {s['clauses']:,} пунктов "
+            f"(проверено статусов: {s['active']})"
+        ).replace(",", " ")
+        self.page.update()
+
+    def show_hint(self) -> None:
+        s = stats(self.conn)
+        if s["documents"] == 0:
+            self.banner.visible = True
+            self.banner.content.value = (
+                "База пуста. Загрузите корпус:\n"
+                "python -m normai.cli import-md data/corpus/norm-md-db/data\n"
+                "python -m normai.cli import-meganorm --catalog sp --limit 30"
+            )
+            self.page.update()
+
+    def render_hits(self, hits: list, query: str) -> None:
+        self.results_col.controls.clear()
+        if not hits:
+            self.results_col.controls.append(
+                ft.Container(
+                    padding=20,
+                    content=ft.Row(
+                        [
+                            ft.Icon(ft.Icons.SEARCH_OFF, color=ft.Colors.GREY_400),
+                            ft.Text(
+                                "Ничего не найдено. Проверьте запрос или загрузите корпус.",
+                                color=ft.Colors.GREY_600,
+                            ),
+                        ]
+                    ),
+                )
+            )
+            self.page.update()
+            return
+        for h in hits:
+            self.results_col.controls.append(self._hit_card(h, query))
+        self.page.update()
+
+    def _hit_card(self, h, query: str) -> ft.Control:
+        status_text, status_color = STATUS_TITLES.get(
+            h.doc_status, STATUS_TITLES["unknown"]
+        )
+        snippet, _ = make_snippet(h.text, query)
+        card = ft.Card(
+            elevation=1,
+            content=ft.Container(
+                padding=14,
+                on_click=lambda e, hit=h: self.on_open_hit(hit),
+                content=ft.Column(
+                    [
+                        ft.Row(
+                            [
+                                ft.Container(
+                                    padding=ft.Padding.symmetric(vertical=2, horizontal=8),
+                                    border_radius=12,
+                                    bgcolor=ft.Colors.BLUE_50,
+                                    content=ft.Text(
+                                        h.doc_code,
+                                        size=13,
+                                        weight=ft.FontWeight.BOLD,
+                                        color=ft.Colors.BLUE_700,
+                                    ),
+                                ),
+                                ft.Container(
+                                    padding=ft.Padding.symmetric(vertical=2, horizontal=8),
+                                    border_radius=12,
+                                    bgcolor=ft.Colors.GREY_100,
+                                    content=ft.Text(
+                                        status_text,
+                                        size=12,
+                                        color=status_color,
+                                        weight=ft.FontWeight.W_600,
+                                    ),
+                                ),
+                                ft.Container(expand=True),
+                                ft.Text(
+                                    f"п. {h.path}",
+                                    size=13,
+                                    weight=ft.FontWeight.BOLD,
+                                    color=ft.Colors.BLUE_800,
+                                ),
+                            ],
+                            vertical_alignment=ft.CrossAxisAlignment.CENTER,
+                        ),
+                        ft.Text(
+                            h.doc_title,
+                            size=13,
+                            color=ft.Colors.GREY_800,
+                            max_lines=2,
+                            overflow=ft.TextOverflow.ELLIPSIS,
+                        ),
+                        ft.Text(snippet, size=13.5, color=ft.Colors.BLACK),
+                    ],
+                    spacing=8,
+                ),
+            ),
+        )
+        return card
+
+    # ------------------------------------------------------------ actions
+    async def on_search(self, _e=None) -> None:
+        query = self.search_field.value.strip()
+        if not query:
+            return
+        self.last_query = query
+        self.progress.visible = True
+        self.page.update()
+        try:
+            use_llm = bool(self.ai_switch.value)
+            result = await asyncio.to_thread(
+                rag_ask, self.conn, query, 8, use_llm
+            )
+            self.render_answer(result)
+            self.render_hits(result.hits, query)
+        except Exception as exc:  # noqa: BLE001
+            _snack(self.page, f"Ошибка поиска: {exc}", ok=False)
+        finally:
+            self.progress.visible = False
+            self.page.update()
+
+    def render_answer(self, result) -> None:
+        if not result.answer:
+            self.answer_card.visible = False
+            self.page.update()
+            return
+        chips = ft.Row(
+            [
+                ft.Container(
+                    padding=ft.Padding.symmetric(vertical=2, horizontal=8),
+                    border_radius=12,
+                    bgcolor=ft.Colors.GREEN_50,
+                    content=ft.Text(
+                        f"{h.doc_code}, п. {h.path}",
+                        size=12,
+                        color=ft.Colors.GREEN_900,
+                    ),
+                )
+                for h in result.hits[:5]
+            ],
+            wrap=True,
+            spacing=6,
+        )
+        self.answer_card.visible = True
+        self.answer_card.bgcolor = ft.Colors.GREEN_50
+        self.answer_card.border_radius = 10
+        self.answer_card.padding = 14
+        self.answer_card.content = ft.Column(
+            [
+                ft.Row(
+                    [
+                        ft.Icon(ft.Icons.SMART_TOY, color=ft.Colors.GREEN_800),
+                        ft.Text(
+                            "Ответ ИИ (только по найденным пунктам)",
+                            weight=ft.FontWeight.BOLD,
+                            color=ft.Colors.GREEN_900,
+                        ),
+                    ]
+                ),
+                ft.Text(result.answer, size=14),
+                chips,
+            ],
+            spacing=10,
+        )
+        if result.error:
+            self.answer_card.content.controls.append(
+                ft.Text(f"⚠ {result.error}", size=12, color=ft.Colors.RED_700)
+            )
+        self.page.update()
+
+    def on_open_hit(self, h) -> None:
+        status_text, status_color = STATUS_TITLES.get(
+            h.doc_status, STATUS_TITLES["unknown"]
+        )
+        dlg = ft.AlertDialog(
+            title=ft.Row(
+                [
+                    ft.Text(h.doc_code, weight=ft.FontWeight.BOLD),
+                    ft.Container(
+                        padding=ft.Padding.symmetric(vertical=2, horizontal=8),
+                        border_radius=12,
+                        bgcolor=ft.Colors.GREY_100,
+                        content=ft.Text(status_text, size=12, color=status_color),
+                    ),
+                ]
+            ),
+            content=ft.Container(
+                width=640,
+                content=ft.Column(
+                    [
+                        ft.Text(h.doc_title, size=13, color=ft.Colors.GREY_700),
+                        ft.Text(
+                            f"Пункт {h.path}"
+                            + (f" — {h.heading}" if h.heading else ""),
+                            size=13,
+                            weight=ft.FontWeight.W_600,
+                            color=ft.Colors.BLUE_800,
+                        ),
+                        ft.Text(h.text, size=14),
+                    ],
+                    spacing=10,
+                    scroll=ft.ScrollMode.AUTO,
+                ),
+            ),
+        )
+        dlg.actions = [
+            ft.Button(
+                content="Проверить статус",
+                icon=ft.Icons.REFRESH,
+                on_click=lambda e, c=h.doc_code: self.on_check_status(c, dlg),
+            ),
+            ft.Button(
+                content="Закрыть",
+                on_click=lambda e: _close_dialog(self.page, dlg),
+            ),
+        ]
+        _dialog(self.page, dlg)
+
+    async def on_check_status(self, code: str, dlg) -> None:
+        _close_dialog(self.page, dlg)
+        self.progress.visible = True
+        _snack(self.page, f"Проверяем статус {code} в реестрах…")
+        try:
+            from normai.status import check_status
+
+            result = await asyncio.to_thread(check_status, code)
+            if not result["results"]:
+                msg = f"{code}: в реестрах не найдено"
+                if result.get("error"):
+                    msg += f" ({result['error']})"
+                _snack(self.page, msg, ok=False)
+                return
+            # сохраняем первый статус в локальную базу
+            from normai.db import set_document_status
+
+            row = self.conn.execute(
+                "SELECT id FROM documents WHERE code = ?", (code,)
+            ).fetchone()
+            first = result["results"][0]
+            if row:
+                set_document_status(
+                    self.conn, row["id"], first["status"], first["source"],
+                    result["checked_at"],
+                )
+            marks = ", ".join(
+                f"{r['code']}: {r['status_label']} ({r['source']})"
+                for r in result["results"][:3]
+            )
+            _snack(self.page, marks)
+            self.refresh_stats()
+            if self.last_query:
+                await self.on_search()
+        except Exception as exc:  # noqa: BLE001
+            _snack(self.page, f"Ошибка проверки: {exc}", ok=False)
+        finally:
+            self.progress.visible = False
+            self.page.update()
+
+    def on_toggle_ai(self, _e) -> None:
+        settings = config.load_settings()
+        settings["llm_enabled"] = bool(self.ai_switch.value)
+        config.save_settings(settings)
+        if self.ai_switch.value:
+            self.ai_state.value = f"LLM: {settings['llm_base_url']} ({settings['llm_model']})"
+            self.ai_state.color = ft.Colors.GREEN_800
+        else:
+            self.ai_state.value = "LLM выключен — режим поиска"
+            self.ai_state.color = ft.Colors.GREY_600
+        self.page.update()
+
+    def on_clear(self, _e=None) -> None:
+        self.search_field.value = ""
+        self.results_col.controls.clear()
+        self.answer_card.visible = False
+        self.show_hint()
+        self.page.update()
+
+    def on_settings(self, _e) -> None:
+        settings = config.load_settings()
+        self.url_field = ft.TextField(
+            label="LLM endpoint (OpenAI-совместимый)",
+            value=settings["llm_base_url"],
+        )
+        self.model_field = ft.TextField(
+            label="Модель", value=settings["llm_model"]
+        )
+        self.status_switch = ft.Switch(
+            label="Онлайн-проверка статусов (protect.gost.ru, ФЦС)",
+            value=settings.get("status_check_enabled", True),
+        )
+        dlg = ft.AlertDialog(
+            title=ft.Text("Настройки"),
+            content=ft.Container(
+                width=560,
+                content=ft.Column(
+                    [
+                        ft.Text(
+                            "ИИ-ответ работает через локальный LLM: "
+                            "llama-server (llama.cpp), Ollama, LM Studio. "
+                            "На телефоне укажите endpoint своего сервера.",
+                            size=13,
+                            color=ft.Colors.GREY_700,
+                        ),
+                        self.url_field,
+                        self.model_field,
+                        self.status_switch,
+                    ],
+                    spacing=12,
+                ),
+            ),
+        )
+        dlg.actions = [
+            ft.Button(
+                content="Проверить связь",
+                icon=ft.Icons.LINK,
+                on_click=lambda e: self.on_ping_llm(dlg),
+            ),
+            ft.Button(
+                content="Сохранить",
+                icon=ft.Icons.CHECK_CIRCLE,
+                on_click=lambda e: self.on_save_settings(dlg),
+            ),
+            ft.Button(
+                content="Отмена",
+                on_click=lambda e: _close_dialog(self.page, dlg),
+            ),
+        ]
+        _dialog(self.page, dlg)
+
+    async def on_ping_llm(self, dlg) -> None:
+        from normai.llm.client import LlmClient
+
+        self.progress.visible = True
+        self.page.update()
+        client = LlmClient(
+            base_url=self.url_field.value, model=self.model_field.value
+        )
+        ok, msg = await asyncio.to_thread(client.ping)
+        self.progress.visible = False
+        _snack(self.page, ("✔ " if ok else "✘ ") + msg, ok=ok)
+
+    def on_save_settings(self, dlg) -> None:
+        settings = config.load_settings()
+        settings["llm_base_url"] = self.url_field.value.strip()
+        settings["llm_model"] = self.model_field.value.strip()
+        settings["status_check_enabled"] = bool(self.status_switch.value)
+        config.save_settings(settings)
+        _close_dialog(self.page, dlg)
+        _snack(self.page, "Настройки сохранены")
+        self.on_toggle_ai(None)
+
+
+def main(page: ft.Page) -> None:
+    App(page)
+
+
+if __name__ == "__main__":
+    web = "--web" in sys.argv or os.environ.get("NORMAI_WEB") == "1"
+    port = int(os.environ.get("NORMAI_PORT", "8550"))
+    if web:
+        ft.run(
+            main,
+            view=ft.AppView.WEB_BROWSER,
+            host="0.0.0.0",
+            port=port,
+            no_cdn=True,
+        )
+    else:
+        ft.run(main)

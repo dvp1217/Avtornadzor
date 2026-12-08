@@ -1,0 +1,26 @@
+{
+  "data": [
+    {
+      "id": "aaaa1111-bbbb-4ccc-8ddd-eeeeffff0000",
+      "type": "registry-entries",
+      "attributes": {
+        "designation": "СП 22.13330.2016",
+        "name": "Основания зданий и сооружений",
+        "registry": "c5020d9a-a239-4806-a793-ac66cb36c71a"
+      },
+      "asset": {
+        "mime": "application/pdf",
+        "links": {
+          "open": "https://api.faufcc.ru/api/assets/aaaa1111-bbbb-4ccc-8ddd-eeeeffff0000/download"
+        }
+      }
+    }
+  ],
+  "meta": {
+    "pagination": {
+      "total": 1,
+      "currentPage": 1,
+      "totalPages": 1
+    }
+  }
+}

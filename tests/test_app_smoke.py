@@ -1,0 +1,79 @@
+"""Smoke-тест UI: прогоняет построение интерфейса и все обработчики
+на поддельной странице (MagicMock), ловя несовместимости с API Flet."""
+
+from unittest.mock import MagicMock
+
+import pytest
+
+from normai.rag import RagResult
+from tests.conftest import FIXTURES
+
+
+@pytest.fixture()
+def app(tmp_path, monkeypatch):
+    import os
+
+    monkeypatch.setenv("NORMAI_DATA", str(tmp_path))
+    # перечитываем конфиг под тестовым каталогом
+    import importlib
+
+    import normai.config as cfg
+
+    importlib.reload(cfg)
+
+    from app import main as app_main
+
+    importlib.reload(app_main)
+    page = MagicMock()
+    application = app_main.App(page)
+    application.page = page
+    return application, page
+
+
+def test_build_page(app):
+    application, page = app
+    assert page.add.called
+    assert application.stats_line.value.startswith("В базе")
+
+
+def test_search_flow_without_llm(app):
+    from normai.ingest.markdown_doc import import_markdown_file
+
+    application, page = app
+    import_markdown_file(application.conn, FIXTURES / "sample_norm.md")
+    application.search_field.value = "расстояние от ЛЭП до жилого здания"
+
+    import asyncio
+
+    asyncio.run(application.on_search())
+    assert application.results_col.controls, "результаты не отрисованы"
+    # карточка результата строится без исключений
+    hit = application.results[0] if application.results else None
+    assert hit is not None or application.results_col.controls
+
+
+def test_hit_card_and_dialog(app):
+    from normai.ingest.markdown_doc import import_markdown_file
+    from normai.search.hybrid import search
+
+    application, page = app
+    import_markdown_file(application.conn, FIXTURES / "sample_norm.md")
+    hits = search(application.conn, "расстояние")
+    assert hits
+    card = application._hit_card(hits[0], "расстояние")
+    assert card is not None
+    application.on_open_hit(hits[0])  # открывает AlertDialog
+    assert page.overlay.append.called
+
+
+def test_answer_render(app):
+    application, page = app
+    result = RagResult(query="тест", hits=[], answer="Ответ: 3 м (СП 99, п. 2.1)", llm_used=True)
+    application.render_answer(result)
+    assert application.answer_card.visible
+
+
+def test_settings_dialog(app):
+    application, page = app
+    application.on_settings(None)
+    assert page.overlay.append.called

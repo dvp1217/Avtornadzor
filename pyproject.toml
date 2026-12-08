@@ -1,0 +1,35 @@
+[project]
+name = "normapad"
+version = "0.1.0"
+description = "НормаПад — локальный ИИ-справочник нормативных допусков и расстояний (СП, ГОСТ, СНиП) для строительной площадки"
+readme = "README.md"
+requires-python = ">=3.10"
+license = { text = "MIT" }
+
+dependencies = [
+    "flet>=1.1,<2",
+    "httpx>=0.27",
+    "beautifulsoup4>=4.12",
+    "snowballstemmer>=2.2",
+]
+
+[project.optional-dependencies]
+dev = ["pytest>=8"]
+# Векторный поиск (опционально; требует ONNX-модель в data/models/)
+vectors = ["onnxruntime>=1.17", "tokenizers>=0.19", "numpy>=1.26"]
+
+[tool.flet]
+product = "НормаПад"
+artifact = "normapad"
+org = "ru.avtornadzor"
+bundle_id = "ru.avtornadzor.normapad"
+description = "Локальный справочник нормативов с ИИ-поиском"
+company = "Avtornadzor"
+build_number = 1
+
+[tool.flet.android]
+# INTERNET добавляется по умолчанию; нужен для загрузки корпуса и проверки статусов
+artifact = "normapad"
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
