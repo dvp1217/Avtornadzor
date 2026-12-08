@@ -274,7 +274,7 @@ def cmd_version(_args) -> int:
     from . import __version__
     from .updater import check_app_version
 
-    print(f"НормаПад {__version__}")
+    print(f"ИИ инженер {__version__}")
     v = check_app_version()
     if v["error"]:
         print(f"(проверка версии: {v['error']})")

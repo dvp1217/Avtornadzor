@@ -42,7 +42,7 @@ def check_app_version(
     if config.load_settings().get("offline_mode"):
         result["error"] = "оффлайн-режим"
         return result
-    headers = {"Accept": "application/vnd.github+json", "User-Agent": "NormaPad"}
+    headers = {"Accept": "application/vnd.github+json", "User-Agent": "iinzhener"}
     import ssl
 
     # системное хранилище сертификатов (работает за корпоративными прокси)

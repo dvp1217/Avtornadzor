@@ -9,7 +9,7 @@ from typing import Optional
 import httpx
 
 USER_AGENT = (
-    "NormaPad/0.1 (локальный справочник НТД; импорт для личного использования)"
+    "iinzhener/1.0 (локальный справочник НТД; импорт для личного использования)"
 )
 
 _robots_cache: dict[str, urllib.robotparser.RobotFileParser] = {}

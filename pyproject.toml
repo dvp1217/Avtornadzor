@@ -1,7 +1,7 @@
 [project]
-name = "normapad"
-version = "0.1.0"
-description = "НормаПад — локальный ИИ-справочник нормативных допусков и расстояний (СП, ГОСТ, СНиП) для строительной площадки"
+name = "iinzhener"
+version = "1.0.0"
+description = "ИИ инженер — локальный ИИ-справочник нормативных допусков и расстояний (СП, ГОСТ, СНиП) для строительной площадки"
 readme = "README.md"
 requires-python = ">=3.10"
 license = { text = "MIT" }
@@ -19,17 +19,17 @@ dev = ["pytest>=8"]
 vectors = ["onnxruntime>=1.17", "tokenizers>=0.19", "numpy>=1.26"]
 
 [tool.flet]
-product = "НормаПад"
-artifact = "normapad"
+product = "ИИ инженер"
+artifact = "iinzhener"
 org = "ru.avtornadzor"
-bundle_id = "ru.avtornadzor.normapad"
+bundle_id = "ru.avtornadzor.iinzhener"
 description = "Локальный справочник нормативов с ИИ-поиском"
 company = "Avtornadzor"
 build_number = 1
 
 [tool.flet.android]
 # INTERNET добавляется по умолчанию; нужен для загрузки корпуса и проверки статусов
-artifact = "normapad"
+artifact = "iinzhener"
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]

@@ -10,8 +10,8 @@ import json
 import os
 from pathlib import Path
 
-APP_NAME = "NormaPad"
-VERSION = "0.1.0"
+APP_NAME = "ИИ инженер"
+VERSION = "1.0.0"
 
 # Корень проекта (каталог, в котором лежит папка normai/)
 ROOT = Path(__file__).resolve().parent.parent
