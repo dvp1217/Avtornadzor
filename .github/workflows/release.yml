@@ -41,15 +41,34 @@ jobs:
           python-version: "3.11"
       - name: Установка зависимостей
         run: pip install -r requirements.txt
-      - name: Сборка БД с корпусом
+      # Шаги раздельные + ::error::-аннотации: текст ошибки виден через API
+      # (логи CI из песочницы недоступны).
+      - name: Клонирование корпуса
         shell: bash
         run: |
-          git clone --depth 1 https://github.com/ivan-in-sky/norm-md-db data/corpus/norm-md-db
-          python -m normai.cli init
-          python -m normai.cli import-md data/corpus/norm-md-db/data
-          python -m normai.cli pack-import tepl_seti
-          # корпус не нужен в сборке — он уже импортирован в БД
-          rm -rf data/corpus
+          git clone --depth 1 https://github.com/ivan-in-sky/norm-md-db data/corpus/norm-md-db \
+            || { echo "::error::git clone norm-md-db failed"; exit 1; }
+      - name: Инициализация БД
+        shell: bash
+        run: |
+          out=$(python -m normai.cli init 2>&1) \
+            || { echo "::error::normai init failed:%0A${out//$'\n'/%0A}"; exit 1; }
+          echo "$out"
+      - name: Импорт корпуса
+        shell: bash
+        run: |
+          out=$(python -m normai.cli import-md data/corpus/norm-md-db/data 2>&1) \
+            || { echo "::error::import-md failed:%0A${out//$'\n'/%0A}"; exit 1; }
+          echo "$out"
+      - name: Импорт пакета tepl_seti
+        shell: bash
+        run: |
+          out=$(python -m normai.cli pack-import tepl_seti 2>&1) \
+            || { echo "::error::pack-import failed:%0A${out//$'\n'/%0A}"; exit 1; }
+          echo "$out"
+      - name: Удаление сырого корпуса
+        shell: bash
+        run: rm -rf data/corpus
       - name: Сборка EXE
         run: flet build windows . --yes
       - name: Добавить БД в сборку
@@ -83,13 +102,27 @@ jobs:
           java-version: "17"
       - name: Установка зависимостей
         run: pip install -r requirements.txt
-      - name: Сборка БД с корпусом
+      - name: Клонирование корпуса
         run: |
-          git clone --depth 1 https://github.com/ivan-in-sky/norm-md-db data/corpus/norm-md-db
-          python -m normai.cli init
-          python -m normai.cli import-md data/corpus/norm-md-db/data
-          python -m normai.cli pack-import tepl_seti
-          rm -rf data/corpus
+          git clone --depth 1 https://github.com/ivan-in-sky/norm-md-db data/corpus/norm-md-db \
+            || { echo "::error::git clone norm-md-db failed"; exit 1; }
+      - name: Инициализация БД
+        run: |
+          out=$(python -m normai.cli init 2>&1) \
+            || { echo "::error::normai init failed:%0A${out//$'\n'/%0A}"; exit 1; }
+          echo "$out"
+      - name: Импорт корпуса
+        run: |
+          out=$(python -m normai.cli import-md data/corpus/norm-md-db/data 2>&1) \
+            || { echo "::error::import-md failed:%0A${out//$'\n'/%0A}"; exit 1; }
+          echo "$out"
+      - name: Импорт пакета tepl_seti
+        run: |
+          out=$(python -m normai.cli pack-import tepl_seti 2>&1) \
+            || { echo "::error::pack-import failed:%0A${out//$'\n'/%0A}"; exit 1; }
+          echo "$out"
+      - name: Удаление сырого корпуса
+        run: rm -rf data/corpus
       - name: Сборка APK
         run: flet build apk . --yes
       - name: Упаковка APK
