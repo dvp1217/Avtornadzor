@@ -167,7 +167,7 @@ pip install onnxruntime tokenizers numpy
 | Файл | Что это |
 |---|---|
 | `iinzhener-v*-windows-x64.zip` | Windows: распаковать и запускать `iinzhener.exe` (корпус уже внутри) |
-| `iinzhener-v*-android-*.apk` | Android: установить APK (corpus уже внутри) |
+| `iinzhener-v*.apk` | Android: установить APK (корпус уже внутри) |
 
 Каждый релиз также содержит `README.md` и иконку приложения.
 Сборка повторяется автоматически при пушке тега `v*` — workflow

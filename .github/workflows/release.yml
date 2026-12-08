@@ -191,13 +191,11 @@ jobs:
         run: |
           ver="${{ github.event_name == 'workflow_dispatch' && inputs.tag || github.ref_name }}"
           mkdir -p out
-          found=0
-          while IFS= read -r f; do
-            base=$(basename "$f" .apk)
-            cp "$f" "out/iinzhener-$ver-$base.apk"
-            found=1
-          done < <(find build -name "*.apk" -not -name "*unsigned*" 2>/dev/null)
-          if [ "$found" = "0" ]; then echo "APK не найден"; exit 1; fi
+          # Ровно один канонический apk из выходного каталога flet (build/apk):
+          # гредle-оригинал и переименованная копия идентичны, дубль не нужен.
+          f=$(find build/apk -name "*.apk" -not -name "*unsigned*" 2>/dev/null | head -1)
+          if [ -z "$f" ]; then echo "APK не найден в build/apk"; exit 1; fi
+          cp "$f" "out/iinzhener-$ver.apk"
           # Проверка: normai.db должен лежать внутри payload (app.zip в APK)
           for apk in out/*.apk; do
             if unzip -l "$apk" | grep -q "normai.db"; then
