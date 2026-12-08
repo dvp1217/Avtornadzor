@@ -159,6 +159,20 @@ pip install onnxruntime tokenizers numpy
 
 Под капотом: `flet build windows app/main.py` / `flet build apk app/main.py` (Flet сам поставит JDK 17 и Android SDK при первой сборке). Метаданные — в `pyproject.toml` (`[tool.flet]`).
 
+## Готовые файлы
+
+Сборки EXE и APK создаются автоматически (GitHub Actions) и публикуются
+в разделе релизов: **https://github.com/dvp1217/Avtornadzor/releases**
+
+| Файл | Что это |
+|---|---|
+| `iinzhener-v*-windows-x64.zip` | Windows: распаковать и запускать `iinzhener.exe` (корпус уже внутри) |
+| `iinzhener-v*-android-*.apk` | Android: установить APK (corpus уже внутри) |
+
+Каждый релиз также содержит `README.md` и иконку приложения.
+Сборка повторяется автоматически при пушке тега `v*` — workflow
+`.github/workflows/release.yml`.
+
 ## Структура проекта
 
 ```
