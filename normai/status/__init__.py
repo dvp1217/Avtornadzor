@@ -137,7 +137,10 @@ def check_status(code: str, timeout: float = 15.0) -> dict:
     checked_at = time.strftime("%Y-%m-%d %H:%M:%S")
     results: list[dict] = []
     error: Optional[str] = None
-    if not config.load_settings().get("status_check_enabled", True):
+    settings = config.load_settings()
+    if settings.get("offline_mode"):
+        return {"results": [], "checked_at": checked_at, "error": "оффлайн-режим"}
+    if not settings.get("status_check_enabled", True):
         return {"results": [], "checked_at": checked_at, "error": "проверка отключена"}
     try:
         results.extend(check_protect_gost(code, timeout=timeout))

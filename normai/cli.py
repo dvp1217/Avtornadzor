@@ -196,6 +196,95 @@ def cmd_ask(args) -> int:
     return 0
 
 
+def cmd_packs(_args) -> int:
+    from .packs import list_packs
+
+    for p in list_packs():
+        print(f"{p['name']:12} {p['title']} — {p['docs']} док.")
+        print(f"             {p['description']}")
+    return 0
+
+
+def cmd_pack_import(args) -> int:
+    from pathlib import Path
+
+    from .packs import get_pack, register_pack_docs
+    from .search.tokenizer import detect_kind, normalize_code
+
+    conn = _connect()
+    pack = get_pack(args.name)
+    if not pack:
+        print(f"Неизвестный пакет: {args.name}")
+        return 1
+
+    # 1) реестр документов пакета (без текстов — только метаданные и ссылки)
+    reg = register_pack_docs(conn, args.name)
+    print(f"Пакет «{pack['title']}»: документов в реестре +{reg['added']} (всего {reg['total']})")
+
+    # 2) локальный корпус corpus/<name>/ если есть
+    corpus_dir = config.ROOT / "corpus" / args.name
+    imported = []
+    if corpus_dir.is_dir():
+        from .ingest.markdown_doc import import_markdown_file
+
+        for md in sorted(corpus_dir.glob("*.md")):
+            try:
+                imported.append(import_markdown_file(conn, md, source=f"pack:{args.name}"))
+            except Exception as exc:  # noqa: BLE001
+                print(f"  ОШИБКА {md.name}: {exc}")
+    else:
+        print(f"Каталог {corpus_dir} не найден — только реестр документов")
+    if imported:
+        print(f"Импортировано локальных документов: {len(imported)}, "
+              f"пунктов: {sum(r['clauses'] for r in imported)}")
+    from .db import stats
+
+    print("Итого в базе:", stats(conn))
+    return 0
+
+
+def cmd_update(args) -> int:
+    from .updater import check_app_version, update_data
+
+    conn = _connect()
+    if args.check_only:
+        v = check_app_version()
+        if v["error"]:
+            print(f"Проверка не удалась: {v['error']}")
+            return 1
+        if v["update_available"]:
+            print(f"Доступна новая версия {v['latest']} (установлена {v['current']})")
+            print(f"  {v['url']}")
+        else:
+            print(f"Версия актуальна ({v['current']})")
+        return 0
+
+    def progress(msg: str) -> None:
+        print(msg, flush=True)
+
+    report = update_data(conn, progress=progress)
+    v = report["version"]
+    if v["update_available"]:
+        print(f"\n★ Доступна новая версия {v['latest']}: {v['url']}")
+    print("Готово.")
+    return 0
+
+
+def cmd_version(_args) -> int:
+    from . import __version__
+    from .updater import check_app_version
+
+    print(f"НормаПад {__version__}")
+    v = check_app_version()
+    if v["error"]:
+        print(f"(проверка версии: {v['error']})")
+    elif v["update_available"]:
+        print(f"Доступна новая версия {v['latest']}: {v['url']}")
+    else:
+        print("Версия последняя.")
+    return 0
+
+
 def cmd_stats(_args) -> int:
     from .db import stats
 
@@ -250,6 +339,22 @@ def build_parser() -> argparse.ArgumentParser:
     sp.add_argument("--limit", type=int, default=8)
     sp.add_argument("--no-llm", action="store_true")
     sp.set_defaults(func=cmd_ask)
+
+    sub.add_parser("packs", help="список тематических пакетов").set_defaults(
+        func=cmd_packs
+    )
+
+    sp = sub.add_parser("pack-import", help="импорт тематического пакета")
+    sp.add_argument("name", help="tepl_seti | energo | pozh | stroit")
+    sp.set_defaults(func=cmd_pack_import)
+
+    sp = sub.add_parser("update", help="Автообновление: версия + статусы документов")
+    sp.add_argument("--check-only", action="store_true", help="только проверить версию")
+    sp.set_defaults(func=cmd_update)
+
+    sub.add_parser("version", help="версия и проверка обновления").set_defaults(
+        func=cmd_version
+    )
 
     return p
 

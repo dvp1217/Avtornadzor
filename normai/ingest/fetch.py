@@ -43,6 +43,12 @@ def allowed(url: str) -> bool:
 
 def get(url: str, timeout: float = 20.0, pause: float = 1.0) -> httpx.Response:
     """GET с соблюдением паузы между запросами к одному хосту и robots.txt."""
+    from .. import config
+
+    if config.load_settings().get("offline_mode"):
+        raise FetchError(
+            f"оффлайн-режим включён — сетевые запросы отключены: {url}"
+        )
     if not allowed(url):
         raise FetchError(f"robots.txt запрещает загрузку: {url}")
     host = "/".join(url.split("/")[:3])

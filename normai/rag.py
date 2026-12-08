@@ -60,9 +60,10 @@ def ask(
     limit: int = 8,
     use_llm: Optional[bool] = None,
     client: Optional[LlmClient] = None,
+    topic: Optional[str] = None,
 ) -> RagResult:
     """Ищет релевантные пункты; при включённом LLM формирует ответ со ссылками."""
-    hits = hybrid_search(conn, query, limit=limit)
+    hits = hybrid_search(conn, query, limit=limit, topic=topic)
     result = RagResult(query=query, hits=hits)
     if not hits:
         return result
@@ -94,8 +95,13 @@ def ask(
     return result
 
 
-def search_only(conn: sqlite3.Connection, query: str, limit: int = 10) -> list:
-    return hybrid_search(conn, query, limit=limit)
+def search_only(
+    conn: sqlite3.Connection,
+    query: str,
+    limit: int = 10,
+    topic: Optional[str] = None,
+) -> list:
+    return hybrid_search(conn, query, limit=limit, topic=topic)
 
 
 def snippet_of(hit) -> str:

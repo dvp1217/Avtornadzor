@@ -38,12 +38,28 @@ class LlmClient:
     def enabled(self) -> bool:
         return bool(config.load_settings().get("llm_enabled"))
 
+    @staticmethod
+    def _is_loopback(url: str) -> bool:
+        from urllib.parse import urlsplit
+
+        host = (urlsplit(url).hostname or "").lower()
+        return host in ("127.0.0.1", "localhost", "::1")
+
     def chat(
         self,
         messages: list[dict],
         temperature: float = 0.1,
         max_tokens: int = 700,
     ) -> str:
+        from .. import config
+
+        if config.load_settings().get("offline_mode") and not self._is_loopback(
+            self.base_url
+        ):
+            raise LlmError(
+                "оффлайн-режим: внешний LLM-отключён. Локальный endpoint "
+                "(127.0.0.1) продолжает работать."
+            )
         url = f"{self.base_url}/chat/completions"
         payload = {
             "model": self.model,
@@ -69,6 +85,12 @@ class LlmClient:
 
     def ping(self) -> tuple[bool, str]:
         """Проверка соединения: GET {base}/models."""
+        from .. import config
+
+        if config.load_settings().get("offline_mode") and not self._is_loopback(
+            self.base_url
+        ):
+            return False, "оффлайн-режим: внешние endpoint недоступны"
         try:
             with httpx.Client(timeout=5) as client:
                 resp = client.get(f"{self.base_url}/models")

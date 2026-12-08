@@ -30,6 +30,13 @@ DEFAULT_SETTINGS: dict = {
     # Онлайн-проверка статусов (protect.gost.ru / api.faufcc.ru)
     "status_check_enabled": True,
     "http_timeout_sec": 15,
+    # Оффлайн-режим: запрет ВСЕХ сетевых запросов (кроме loopback-LLM)
+    "offline_mode": False,
+    # Автообновление: проверка новой версии приложения при запуске
+    "auto_update_check": True,
+    "update_repo": "dvp1217/Avtornadzor",
+    # Активная тема поиска (tepl_seti / energo / pozh / stroit / None)
+    "active_topic": None,
 }
 
 

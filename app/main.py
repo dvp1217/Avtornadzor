@@ -19,6 +19,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
 from normai import APP_TITLE, __version__, config  # noqa: E402
 from normai.db import connect, stats  # noqa: E402
+from normai.packs import PACKS, list_packs  # noqa: E402
 from normai.rag import ask as rag_ask  # noqa: E402
 from normai.search.tokenizer import extract_codes, make_snippet  # noqa: E402
 
@@ -27,6 +28,15 @@ STATUS_TITLES = {
     "cancelled": ("ОТМЕНЁН", ft.Colors.RED),
     "unknown": ("статус не проверен", ft.Colors.GREY_400),
 }
+
+# Чипы тем (акцент — тепловые сети)
+TOPIC_CHIPS: list[tuple[str | None, str]] = [
+    (None, "Все нормы"),
+    ("tepl_seti", "🔥 Тепловые сети"),
+    ("energo", "Энергетика"),
+    ("pozh", "Пожарная безопасность"),
+    ("stroit", "Строительство"),
+]
 
 
 def _snack(page: ft.Page, text: str, ok: bool = True) -> None:
@@ -64,7 +74,10 @@ class App:
         # ---- виджеты ----
         self.search_field = ft.TextField(
             label="Запрос с площадки",
-            hint_text="напр.: глубина заложения фундамента, огнестойкость колонн…",
+            hint_text=(
+                "напр.: расстояние от тепловой сети до здания, глубина заложения, "
+                "уклон трубопровода…"
+            ),
             expand=True,
             on_submit=self.on_search,
             autofocus=True,
@@ -74,10 +87,20 @@ class App:
         )
         self.ai_switch = ft.Switch(label="ИИ-ответ", value=False, on_change=self.on_toggle_ai)
         self.ai_state = ft.Text("LLM выключен — режим поиска", size=12, color=ft.Colors.GREY_600)
+        settings = config.load_settings()
+        self.topic: str | None = settings.get("active_topic")
+        self.offline_switch = ft.Switch(
+            label="Оффлайн",
+            value=bool(settings.get("offline_mode")),
+            on_change=self.on_toggle_offline,
+        )
+        self.offline_state = ft.Text("", size=12, color=ft.Colors.GREY_600)
         self.progress = ft.ProgressBar(visible=False, height=4)
         self.results_col = ft.Column(spacing=10, expand=True)
         self.stats_line = ft.Text("", size=12, color=ft.Colors.GREY_600)
         self.answer_card = ft.Container(visible=False)
+        self.update_banner = ft.Container(visible=False)
+        self.topic_buttons: dict = {}
 
         self._build_page()
 
@@ -114,6 +137,12 @@ class App:
                         color=ft.Colors.BLUE_100,
                     ),
                     ft.IconButton(
+                        icon=ft.Icons.SYNC,
+                        icon_color=ft.Colors.WHITE,
+                        tooltip="Автообновление: версия + статусы базы",
+                        on_click=self.on_update_data,
+                    ),
+                    ft.IconButton(
                         icon=ft.Icons.SETTINGS,
                         icon_color=ft.Colors.WHITE,
                         tooltip="Настройки",
@@ -134,9 +163,28 @@ class App:
                 self.ai_switch,
                 self.ai_state,
                 ft.Container(expand=True),
+                self.offline_switch,
+                self.offline_state,
             ],
             vertical_alignment=ft.CrossAxisAlignment.CENTER,
+            wrap=True,
         )
+
+        # чипы тематических пакетов (акцент — тепловые сети)
+        chips = []
+        for name, label in TOPIC_CHIPS:
+            btn = ft.Button(
+                content=label,
+                on_click=lambda e, n=name: self.on_topic(n),
+                style=ft.ButtonStyle(
+                    bgcolor=ft.Colors.BLUE_50,
+                    color=ft.Colors.BLUE_700,
+                    padding=ft.Padding.symmetric(vertical=6, horizontal=12),
+                ),
+            )
+            self.topic_buttons[name] = btn
+            chips.append(btn)
+        topics_row = ft.Row(chips, wrap=True, spacing=8)
 
         self.banner = ft.Container(
             visible=False,
@@ -144,6 +192,20 @@ class App:
             padding=12,
             border_radius=8,
             content=ft.Text("", size=13, color=ft.Colors.AMBER_900),
+        )
+
+        self.update_banner = ft.Container(
+            visible=False,
+            bgcolor=ft.Colors.BLUE_50,
+            padding=12,
+            border_radius=8,
+            content=ft.Row(
+                [
+                    ft.Icon(ft.Icons.SYSTEM_UPDATE, color=ft.Colors.BLUE_800),
+                    ft.Text("", size=13, color=ft.Colors.BLUE_900, expand=True),
+                ],
+                vertical_alignment=ft.CrossAxisAlignment.CENTER,
+            ),
         )
 
         body = ft.Column(
@@ -154,7 +216,9 @@ class App:
                         [
                             search_row,
                             controls_row,
+                            topics_row,
                             self.progress,
+                            self.update_banner,
                             self.banner,
                             self.answer_card,
                         ],
@@ -196,8 +260,15 @@ class App:
                 spacing=0,
             )
         )
+        self._apply_topic_style()
+        self._update_offline_state()
         self.refresh_stats()
         self.show_hint()
+        # автообновление: фоновая проверка новой версии при запуске
+        if config.load_settings().get("auto_update_check", True):
+            import threading
+
+            threading.Thread(target=self._version_check_bg, daemon=True).start()
 
     # ------------------------------------------------------------- helpers
     def refresh_stats(self) -> None:
@@ -212,10 +283,12 @@ class App:
         s = stats(self.conn)
         if s["documents"] == 0:
             self.banner.visible = True
+            self.banner.bgcolor = ft.Colors.AMBER_100
+            self.banner.content.color = ft.Colors.AMBER_900
             self.banner.content.value = (
-                "База пуста. Загрузите корпус:\n"
-                "python -m normai.cli import-md data/corpus/norm-md-db/data\n"
-                "python -m normai.cli import-meganorm --catalog sp --limit 30"
+                "База пуста. Загрузите пакет тепловых сетей:\n"
+                "python -m normai.cli pack-import tepl_seti\n"
+                "или корпус: python -m normai.cli import-md data/corpus/norm-md-db/data"
             )
             self.page.update()
 
@@ -313,8 +386,9 @@ class App:
         self.page.update()
         try:
             use_llm = bool(self.ai_switch.value)
+            topic = self.topic
             result = await asyncio.to_thread(
-                rag_ask, self.conn, query, 8, use_llm
+                lambda: rag_ask(self.conn, query, 8, use_llm, topic=topic)
             )
             self.render_answer(result)
             self.render_hits(result.hits, query)
@@ -473,6 +547,131 @@ class App:
             self.ai_state.color = ft.Colors.GREY_600
         self.page.update()
 
+    # ------------------------------------------------------------ оффлайн
+    def on_toggle_offline(self, _e) -> None:
+        settings = config.load_settings()
+        settings["offline_mode"] = bool(self.offline_switch.value)
+        config.save_settings(settings)
+        self._update_offline_state()
+        if settings["offline_mode"]:
+            self.banner.visible = True
+            self.banner.bgcolor = ft.Colors.BLUE_50
+            self.banner.content.value = (
+                "Оффлайн-режим: работаем на локальной базе. Отключены загрузка "
+                "документов, проверка статусов и внешний LLM "
+                "(локальный 127.0.0.1 продолжает работать)."
+            )
+            self.banner.content.color = ft.Colors.BLUE_900
+        else:
+            self.banner.visible = False
+            self.show_hint()
+        self.page.update()
+
+    def _update_offline_state(self) -> None:
+        if self.offline_switch.value:
+            self.offline_state.value = "🌐 оффлайн — локальная база"
+            self.offline_state.color = ft.Colors.BLUE_800
+        else:
+            self.offline_state.value = ""
+            self.offline_state.color = ft.Colors.GREY_600
+
+    # --------------------------------------------------------------- темы
+    async def on_topic(self, name: str | None) -> None:
+        self.topic = name
+        settings = config.load_settings()
+        settings["active_topic"] = name
+        config.save_settings(settings)
+        self._apply_topic_style()
+        self.page.update()
+        if self.search_field.value.strip():
+            await self.on_search()
+
+    def _apply_topic_style(self) -> None:
+        for key, btn in self.topic_buttons.items():
+            active = key == self.topic
+            btn.style = ft.ButtonStyle(
+                bgcolor=ft.Colors.BLUE_700 if active else ft.Colors.BLUE_50,
+                color=ft.Colors.WHITE if active else ft.Colors.BLUE_700,
+                padding=ft.Padding.symmetric(vertical=6, horizontal=12),
+            )
+
+    # ------------------------------------------------------- автообновление
+    def _version_check_bg(self) -> None:
+        """Фоновая проверка новой версии (GitHub) при запуске."""
+        from normai.updater import check_app_version
+
+        try:
+            v = check_app_version()
+        except Exception:  # noqa: BLE001
+            return
+        if not v.get("update_available"):
+            return
+        try:
+            row = self.update_banner.content
+            row.controls[1].value = (
+                f"Доступна новая версия {v['latest']} (установлена {v['current']})"
+            )
+            if len(row.controls) < 3:
+                row.controls.append(
+                    ft.Button(
+                        content="Открыть",
+                        icon=ft.Icons.LINK,
+                        url=v["url"],
+                        on_click=None,
+                    )
+                )
+            self.update_banner.visible = True
+            self.page.update()
+        except Exception:  # noqa: BLE001
+            pass
+
+    async def _update_from_settings(self, dlg) -> None:
+        try:
+            _close_dialog(self.page, dlg)
+        except Exception:  # noqa: BLE001
+            pass
+        await self.on_update_data()
+
+    async def on_update_data(self, _e=None) -> None:
+        """Автообновление базы: версия + перепроверка статусов документов."""
+        if self.offline_switch.value:
+            _snack(self.page, "Оффлайн-режим: обновление недоступно", ok=False)
+            return
+        self.progress.visible = True
+        _snack(self.page, "Обновление базы запущено…")
+        messages: list[str] = []
+        try:
+            from normai.updater import update_data
+
+            report = await asyncio.to_thread(
+                update_data, self.conn, messages.append
+            )
+            v = report["version"]
+            st = report["statuses"]
+            if v.get("update_available"):
+                _snack(
+                    self.page,
+                    f"Новая версия {v['latest']}! Статусы: "
+                    f"обновлено {st['updated']} из {st['checked']}",
+                )
+                self._version_check_bg()
+            elif st.get("error"):
+                _snack(self.page, f"Статусы не обновлены: {st['error']}", ok=False)
+            else:
+                _snack(
+                    self.page,
+                    f"База обновлена: проверено {st['checked']}, "
+                    f"обновлено {st['updated']}. Версия {v['current']} — актуальна.",
+                )
+            self.refresh_stats()
+            if self.last_query:
+                await self.on_search()
+        except Exception as exc:  # noqa: BLE001
+            _snack(self.page, f"Ошибка обновления: {exc}", ok=False)
+        finally:
+            self.progress.visible = False
+            self.page.update()
+
     def on_clear(self, _e=None) -> None:
         self.search_field.value = ""
         self.results_col.controls.clear()
@@ -493,6 +692,10 @@ class App:
             label="Онлайн-проверка статусов (protect.gost.ru, ФЦС)",
             value=settings.get("status_check_enabled", True),
         )
+        self.auto_update_switch = ft.Switch(
+            label="Автообновление: проверять новую версию при запуске",
+            value=settings.get("auto_update_check", True),
+        )
         dlg = ft.AlertDialog(
             title=ft.Text("Настройки"),
             content=ft.Container(
@@ -509,6 +712,23 @@ class App:
                         self.url_field,
                         self.model_field,
                         self.status_switch,
+                        self.auto_update_switch,
+                        ft.Divider(height=1),
+                        ft.Row(
+                            [
+                                ft.Button(
+                                    content="Проверить обновления",
+                                    icon=ft.Icons.SYSTEM_UPDATE,
+                                    on_click=lambda e: self.on_check_version(dlg),
+                                ),
+                                ft.Button(
+                                    content="Обновить базу",
+                                    icon=ft.Icons.SYNC,
+                                    on_click=lambda e: self._update_from_settings(dlg),
+                                ),
+                            ],
+                            wrap=True,
+                        ),
                     ],
                     spacing=12,
                 ),
@@ -516,7 +736,7 @@ class App:
         )
         dlg.actions = [
             ft.Button(
-                content="Проверить связь",
+                content="Проверить связь с LLM",
                 icon=ft.Icons.LINK,
                 on_click=lambda e: self.on_ping_llm(dlg),
             ),
@@ -531,6 +751,35 @@ class App:
             ),
         ]
         _dialog(self.page, dlg)
+
+    async def on_check_version(self, dlg=None) -> None:
+        """Ручная проверка новой версии приложения."""
+        if dlg is not None:
+            try:
+                _close_dialog(self.page, dlg)
+            except Exception:  # noqa: BLE001
+                pass
+        self.progress.visible = True
+        self.page.update()
+        try:
+            from normai.updater import check_app_version
+
+            v = await asyncio.to_thread(check_app_version)
+            if v["error"]:
+                _snack(self.page, f"Проверка недоступна: {v['error']}", ok=False)
+            elif v["update_available"]:
+                _snack(
+                    self.page,
+                    f"Доступна новая версия {v['latest']}: {v['url']}",
+                )
+                self._version_check_bg()
+            else:
+                _snack(self.page, f"Версия {v['current']} — последняя.")
+        except Exception as exc:  # noqa: BLE001
+            _snack(self.page, f"Ошибка: {exc}", ok=False)
+        finally:
+            self.progress.visible = False
+            self.page.update()
 
     async def on_ping_llm(self, dlg) -> None:
         from normai.llm.client import LlmClient
@@ -549,6 +798,7 @@ class App:
         settings["llm_base_url"] = self.url_field.value.strip()
         settings["llm_model"] = self.model_field.value.strip()
         settings["status_check_enabled"] = bool(self.status_switch.value)
+        settings["auto_update_check"] = bool(self.auto_update_switch.value)
         config.save_settings(settings)
         _close_dialog(self.page, dlg)
         _snack(self.page, "Настройки сохранены")
