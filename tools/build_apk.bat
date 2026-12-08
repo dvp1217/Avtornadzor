@@ -10,7 +10,7 @@ cd /d "%~dp0.."
 python -m pip install -r requirements.txt
 if errorlevel 1 goto :err
 
-flet build apk app/main.py --yes --split-per-abi
+flet build apk . --yes --split-per-abi
 if errorlevel 1 goto :err
 
 echo.

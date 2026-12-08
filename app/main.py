@@ -809,7 +809,8 @@ def main(page: ft.Page) -> None:
     App(page)
 
 
-if __name__ == "__main__":
+def run() -> None:
+    """Запуск приложения (общий для скрипта и собранной версии)."""
     web = "--web" in sys.argv or os.environ.get("NORMAI_WEB") == "1"
     port = int(os.environ.get("NORMAI_PORT", "8550"))
     if web:
@@ -822,3 +823,7 @@ if __name__ == "__main__":
         )
     else:
         ft.run(main)
+
+
+if __name__ == "__main__":
+    run()

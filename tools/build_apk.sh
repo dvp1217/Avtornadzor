@@ -7,5 +7,5 @@ cd "$(dirname "$0")/.."
 python3 -m pip install -r requirements.txt
 python3 -m normai.cli init
 
-flet build apk app/main.py --yes --split-per-abi
+flet build apk . --yes --split-per-abi
 echo "Готово! APK: build/apk/"

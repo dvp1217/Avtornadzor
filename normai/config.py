@@ -22,10 +22,39 @@ ROOT = Path(__file__).resolve().parent.parent
 
 
 def _exe_data_dir() -> Path | None:
-    """Каталог data/ рядом с исполняемым файлом (портативные сборки)."""
-    if getattr(sys, "frozen", False):
-        return Path(sys.executable).resolve().parent / "data"
-    return None
+    """Каталог data/ рядом с исполняемым файлом (портативные сборки).
+
+    ``sys.frozen`` ставит только PyInstaller; в сборках Flet
+    (serious_python) ``sys.executable`` перенаправлен на главный exe
+    приложения, поэтому достаточно взять каталог рядом с ним. В dev-окружении
+    это каталог интерпретатора (.venv/bin) — базы там нет, и на подбор
+    данных этот кандидат влияет только если база действительно лежит рядом.
+    """
+    if not sys.executable:
+        return None
+    return Path(sys.executable).resolve().parent / "data"
+
+
+def _android_data_dir() -> Path | None:
+    """Постоянный каталог данных на Android (``<files>/data``).
+
+    Готовый payload (app.zip) распаковывается в ``<files>/flet/app`` и
+    ПОЛНОСТЬЮ пересоздаётся при каждом обновлении APK, поэтому базу и
+    настройки храним в соседнем ``<files>/data`` — его serious_python не
+    трогает (см. serious_python_android.dart, prepareApp(): «leave the
+    sibling <support>/data (user data) alone — it must survive app
+    updates»).
+    """
+    if os.environ.get("FLET_PLATFORM") != "android" and sys.platform != "android":
+        return None
+    pythonhome = os.environ.get("PYTHONHOME")
+    if not pythonhome:
+        return None
+    base = Path(pythonhome)
+    # PYTHONHOME на Android указывает на <files>/flet
+    if base.name != "flet":
+        return None
+    return base.parent / "data"
 
 
 def _user_data_dir() -> Path:
@@ -59,15 +88,35 @@ def _writable(path: Path) -> bool:
 def _pick_data_dir() -> Path:
     """Выбирает каталог данных приложения.
 
-    Приоритет: NORMAI_DATA → каталог с уже существующей базой
-    (рядом с exe, затем в проекте) → первый записываемый кандидат →
-    пользовательский каталог (база из read-only сборки копируется туда).
+    Приоритет: NORMAI_DATA → Android-каталог, переживающий обновления APK →
+    каталог с уже существующей базой (рядом с exe, затем в проекте) →
+    каталог проекта/бандла → пользовательский каталог (база из read-only
+    сборки копируется туда).
     """
     env = os.environ.get("NORMAI_DATA")
     if env:
         return Path(env)
 
-    candidates = [c for c in (_exe_data_dir(), ROOT / "data") if c]
+    # Android: постоянный <files>/data, бандл переносится туда при первом
+    # запуске (сам payload при обновлении APK пересоздаётся).
+    android = _android_data_dir()
+    if android is not None and _writable(android):
+        if not (android / "normai.db").is_file():
+            bundled = ROOT / "data"
+            if (bundled / "normai.db").is_file():
+                try:
+                    for item in bundled.glob("normai.db*"):
+                        if not (android / item.name).is_file():
+                            shutil.copy2(item, android / item.name)
+                except OSError:
+                    pass
+        if (android / "normai.db").is_file():
+            return android
+        # база не появилась — обычный подбор ниже (appDir/data и т.п.)
+
+    root_data = ROOT / "data"
+    exe_data = _exe_data_dir()
+    candidates = [c for c in (exe_data, root_data) if c]
 
     # 1. Готовая база в записываемом каталоге
     bundled: Path | None = None
@@ -87,9 +136,9 @@ def _pick_data_dir() -> Path:
                 shutil.copy2(src, dest / name)
         return dest
 
-    # 3. Базы нет — первый записываемый каталог
-    for cand in candidates:
-        if _writable(cand):
+    # 3. Базы нет — каталог проекта/бандла, затем рядом с exe, затем user
+    for cand in (root_data, exe_data):
+        if cand and _writable(cand):
             return cand
     return _user_data_dir()
 

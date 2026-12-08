@@ -28,6 +28,8 @@ jobs:
         run: pip install -r requirements.txt pytest
       - name: Тесты
         run: pytest -q
+      - name: Точка входа сборки (корневой main.py)
+        run: python -c "import main; assert callable(main.main) and callable(main.run)"
 
   build-windows:
     runs-on: windows-latest
@@ -49,7 +51,7 @@ jobs:
           # корпус не нужен в сборке — он уже импортирован в БД
           rm -rf data/corpus
       - name: Сборка EXE
-        run: flet build windows app/main.py --yes
+        run: flet build windows . --yes
       - name: Добавить БД в сборку
         shell: pwsh
         run: |
@@ -89,7 +91,7 @@ jobs:
           python -m normai.cli pack-import tepl_seti
           rm -rf data/corpus
       - name: Сборка APK
-        run: flet build apk app/main.py --yes --include data
+        run: flet build apk . --yes
       - name: Упаковка APK
         run: |
           ver="${{ github.event_name == 'workflow_dispatch' && inputs.tag || github.ref_name }}"
@@ -101,10 +103,16 @@ jobs:
             found=1
           done < <(find build -name "*.apk" -not -name "*unsigned*" 2>/dev/null)
           if [ "$found" = "0" ]; then echo "APK не найден"; exit 1; fi
-          # Проверка: база должна быть внутри APK (предупреждение, не отказ)
+          # Проверка: normai.db должен лежать внутри payload (app.zip в APK)
           for apk in out/*.apk; do
             if unzip -l "$apk" | grep -q "normai.db"; then
-              echo "OK: normai.db найден в $apk"
+              echo "OK: normai.db найден напрямую в $apk"
+              continue
+            fi
+            appzip=$(unzip -l "$apk" | awk '{print $4}' | grep -E '(^|/)app\.zip$' | head -1)
+            if [ -n "$appzip" ] && unzip -p "$apk" "$appzip" > /tmp/app-payload.zip 2>/dev/null \
+               && unzip -l /tmp/app-payload.zip | grep -q "normai.db"; then
+              echo "OK: normai.db внутри $appzip"
             else
               echo "ПРЕДУПРЕЖДЕНИЕ: normai.db не виден в $apk (проверить вручную)"
               unzip -l "$apk" | head -30

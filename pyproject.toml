@@ -31,5 +31,22 @@ build_number = 1
 # INTERNET добавляется по умолчанию; нужен для загрузки корпуса и проверки статусов
 artifact = "iinzhener"
 
+[tool.flet.app]
+# Что НЕ тащить в бандл (data/normai.db — тащим, сырой корпус и разработку — нет).
+# Оба слэша перечислены: serious_python сравнивает пути с сепаратором ОС
+# (на Windows путь запишется как data\corpus).
+exclude = [
+    "tests",
+    "tools",
+    "corpus",
+    "dist",
+    "data/corpus",
+    'data\corpus',
+    "data/models",
+    'data\models',
+    "data/settings.json",
+    'data\settings.json',
+]
+
 [tool.pytest.ini_options]
 testpaths = ["tests"]

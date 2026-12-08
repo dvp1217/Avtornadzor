@@ -11,7 +11,7 @@ if errorlevel 1 goto :err
 
 python -m normai.cli init
 
-flet build windows app/main.py --yes
+flet build windows . --yes
 if errorlevel 1 goto :err
 
 echo.

@@ -157,7 +157,7 @@ pip install onnxruntime tokenizers numpy
 | Android APK (Win) | `tools\build_apk.bat` | `build\apk\...` |
 | Android APK (Linux/macOS) | `tools/build_apk.sh` | `build/apk/...` |
 
-Под капотом: `flet build windows app/main.py` / `flet build apk app/main.py` (Flet сам поставит JDK 17 и Android SDK при первой сборке). Метаданные — в `pyproject.toml` (`[tool.flet]`).
+Под капотом: `flet build windows` / `flet build apk` — из корня репозитория (Flet сам поставит JDK 17 и Android SDK при первой сборке). Точка входа — корневой `main.py`, метаданные и исключения упаковки — в `pyproject.toml` (`[tool.flet]`).
 
 ## Готовые файлы
 

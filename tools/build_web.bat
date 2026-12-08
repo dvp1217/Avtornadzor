@@ -9,7 +9,7 @@ python -m pip install -r requirements.txt
 if errorlevel 1 goto :err
 python -m normai.cli init
 
-flet build web app/main.py --yes --no-cdn
+flet build web . --yes --no-cdn
 if errorlevel 1 goto :err
 
 echo.
