@@ -102,15 +102,46 @@ jobs:
       - name: Добавить БД в сборку
         shell: pwsh
         run: |
-          $exe = Get-ChildItem -Recurse -Path build/windows -Filter "iinzhener*.exe" | Select-Object -First 1
-          if (-not $exe) { $exe = Get-ChildItem -Recurse -Path build/windows -Filter "*.exe" | Select-Object -First 1 }
-          if (-not $exe) { Write-Error "EXE не найден"; exit 1 }
+          $ErrorActionPreference = "Continue"
+          function Fail([string]$msg) {
+            $enc = $msg -replace "\r\n", "%0A" -replace "\n", "%0A"
+            Write-Output "::error::$enc"
+            exit 1
+          }
+          $exe = Get-ChildItem -Recurse -Path build/windows -Filter "iinzhener*.exe" -ErrorAction SilentlyContinue | Select-Object -First 1
+          if (-not $exe) { $exe = Get-ChildItem -Recurse -Path build/windows -Filter "*.exe" -ErrorAction SilentlyContinue | Select-Object -First 1 }
+          if (-not $exe) {
+            $listing = (Get-ChildItem -Recurse build -ErrorAction SilentlyContinue | Select-Object -First 80 | ForEach-Object { $_.FullName }) -join "`n"
+            Fail "EXE не найден. Содержимое build/:`n$listing"
+          }
           $dir = $exe.DirectoryName
-          Copy-Item -Recurse -Force data "$dir\data"
-          if (-not (Test-Path "$dir\data\normai.db")) { Write-Error "normai.db не скопирован"; exit 1 }
-          Write-Host "EXE: $exe"
+          Write-Output "::notice::EXE=$($exe.FullName)"
+          try {
+            Copy-Item -Recurse -Force data "$dir\data" -ErrorAction Stop
+          } catch {
+            Fail "Copy-Item data не удался: $($_.Exception.Message)"
+          }
+          if (-not (Test-Path "$dir\data\normai.db")) {
+            $d = (Get-ChildItem data -ErrorAction SilentlyContinue | ForEach-Object { $_.Name }) -join ", "
+            Fail "normai.db не скопирован в $dir\data (data содержит: $d)"
+          }
           $ver = "${{ github.event_name == 'workflow_dispatch' && inputs.tag || github.ref_name }}"
-          Compress-Archive -Path "$dir\*" -DestinationPath "iinzhener-$ver-windows-x64.zip" -Force
+          $zip = "iinzhener-$ver-windows-x64.zip"
+          $zipErr = ""
+          try {
+            Compress-Archive -Path "$dir\*" -DestinationPath $zip -Force -ErrorAction Stop
+          } catch {
+            $zipErr = "Compress-Archive: $($_.Exception.Message)"
+            try {
+              tar -a -cf $zip -C $dir .
+              $zipErr = ""
+            } catch {
+              $zipErr += " | tar: $($_.Exception.Message)"
+            }
+          }
+          if ($zipErr -and -not (Test-Path $zip)) { Fail "Архив не создан. $zipErr" }
+          if (-not (Test-Path $zip)) { Fail "Архив пуст. $zipErr" }
+          Write-Output "::notice::ZIP=$((Get-Item $zip).Length) bytes"
       - uses: actions/upload-artifact@v4
         with:
           name: windows-build
