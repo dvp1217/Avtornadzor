@@ -57,14 +57,17 @@ jobs:
       - name: Инициализация БД
         shell: bash
         run: |
-          out=$(python -m normai.cli init 2>&1) \
-            || { echo "::error::normai init failed:%0A${out//$'\n'/%0A}"; exit 1; }
+          if ! out=$(python -m normai.cli init 2>&1); then
+            err=$(printf '%s\n' "$out" | tr -d '\r' | tail -60)
+            echo "::error::normai init failed:%0A${err//$'\n'/%0A}"
+            exit 1
+          fi
           echo "$out"
       - name: Импорт корпуса
         shell: bash
         run: |
           if ! out=$(python -m normai.cli import-md data/corpus/norm-md-db/data 2>&1); then
-            err=$(printf '%s\n' "$out" | tail -40)
+            err=$(printf '%s\n' "$out" | tr -d '\r' | tail -40)
             echo "::error::import-md failed:%0A${err//$'\n'/%0A}"
             exit 1
           fi
@@ -72,8 +75,11 @@ jobs:
       - name: Импорт пакета tepl_seti
         shell: bash
         run: |
-          out=$(python -m normai.cli pack-import tepl_seti 2>&1) \
-            || { echo "::error::pack-import failed:%0A${out//$'\n'/%0A}"; exit 1; }
+          if ! out=$(python -m normai.cli pack-import tepl_seti 2>&1); then
+            err=$(printf '%s\n' "$out" | tr -d '\r' | tail -40)
+            echo "::error::pack-import failed:%0A${err//$'\n'/%0A}"
+            exit 1
+          fi
           echo "$out"
       - name: Удаление сырого корпуса
         shell: bash
@@ -82,7 +88,7 @@ jobs:
         shell: bash
         run: |
           if ! out=$(flet build windows . --yes 2>&1); then
-            err=$(printf '%s\n' "$out" | tail -60)
+            err=$(printf '%s\n' "$out" | tr -d '\r' | tail -60)
             echo "::error::flet build failed:%0A${err//$'\n'/%0A}"
             exit 1
           fi

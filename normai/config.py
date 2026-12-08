@@ -32,7 +32,12 @@ def _exe_data_dir() -> Path | None:
     """
     if not sys.executable:
         return None
-    return Path(sys.executable).resolve().parent / "data"
+    try:
+        # Без resolve(): sys.executable уже абсолютен, а resolve() на
+        # Windows-раннерах падал на служебных путях хоста (OSError).
+        return Path(sys.executable).parent / "data"
+    except (OSError, ValueError):
+        return None
 
 
 def _android_data_dir() -> Path | None:
