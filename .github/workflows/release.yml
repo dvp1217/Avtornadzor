@@ -15,6 +15,12 @@ on:
 permissions:
   contents: write
 
+# Кириллица в stdout python: на части Windows-раннеров ANSI = cp1252 без «Б» →
+# UnicodeEncodeError в print(). UTF8-режим делает вывод детерминированным.
+env:
+  PYTHONUTF8: "1"
+  PYTHONIOENCODING: "utf-8"
+
 jobs:
   test:
     runs-on: ubuntu-latest
