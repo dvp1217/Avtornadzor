@@ -116,10 +116,13 @@ jobs:
           }
           $dir = $exe.DirectoryName
           Write-Output "::notice::EXE=$($exe.FullName)"
+          # $dir\data — собственный каталог Flutter (icudtl.dat, flutter_assets),
+          # он уже существует: копируем файлы БД внутрь, а не саму папку.
           try {
-            Copy-Item -Recurse -Force data "$dir\data" -ErrorAction Stop
+            New-Item -ItemType Directory -Force -Path "$dir\data" | Out-Null
+            Copy-Item -Force -Path "data\normai.db*" -Destination "$dir\data\" -ErrorAction Stop
           } catch {
-            Fail "Copy-Item data не удался: $($_.Exception.Message)"
+            Fail "Копирование normai.db не удалось: $($_.Exception.Message)"
           }
           if (-not (Test-Path "$dir\data\normai.db")) {
             $d = (Get-ChildItem data -ErrorAction SilentlyContinue | ForEach-Object { $_.Name }) -join ", "
