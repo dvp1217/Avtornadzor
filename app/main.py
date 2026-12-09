@@ -397,7 +397,10 @@ class App:
 
     # ------------------------------------------------------------ actions
     async def on_search(self, _e=None) -> None:
-        query = (self.search_field.value or "").strip()
+        # Enter присылает текст запроса в event.data; клик — читаем поле
+        # (Dart синхронизирует .value на каждой клавише; на всякий случай — оба).
+        raw = getattr(_e, "data", None) if _e is not None else None
+        query = str(raw or self.search_field.value or "").strip()
         if not query:
             _snack(
                 self.page,
@@ -410,11 +413,24 @@ class App:
             self.progress.visible = True
             self.stats_line.value = "Ищу…"
             self.page.update()
-            use_llm = bool(self.ai_switch.value)
             topic = self.topic
-            result = await asyncio.to_thread(
-                lambda: rag_ask(self.conn, query, 8, use_llm, topic=topic)
-            )
+            if bool(self.ai_switch.value):
+                try:
+                    result = await asyncio.wait_for(
+                        asyncio.to_thread(
+                            lambda: rag_ask(self.conn, query, 8, True, topic=topic)
+                        ),
+                        timeout=180,
+                    )
+                except asyncio.TimeoutError:
+                    _log_error("on_search", TimeoutError("LLM timeout 180s"))
+                    _snack(self.page, "ИИ не ответил — ищу без него", ok=False)
+                    result = rag_ask(self.conn, query, 8, False, topic=topic)
+            else:
+                # Локальный FTS — миллисекунды: выполняем синхронно.
+                # В нативном рантайме (EXE/APK) asyncio.to_thread висел —
+                # обработчик молча не отрабатывал, пока поиск шёл в потоке.
+                result = rag_ask(self.conn, query, 8, False, topic=topic)
             self.render_answer(result)
             self.render_hits(result.hits, query)
         except Exception as exc:  # noqa: BLE001
@@ -531,7 +547,14 @@ class App:
         try:
             from normai.status import check_status
 
-            result = await asyncio.to_thread(check_status, code)
+            try:
+                result = await asyncio.wait_for(
+                    asyncio.to_thread(check_status, code), timeout=60
+                )
+            except asyncio.TimeoutError:
+                _log_error("on_check_status", TimeoutError("status timeout 60s"))
+                _snack(self.page, "Проверка статуса зависла — попробуйте позже", ok=False)
+                return
             if not result["results"]:
                 msg = f"{code}: в реестрах не найдено"
                 if result.get("error"):
@@ -672,9 +695,15 @@ class App:
         try:
             from normai.updater import update_data
 
-            report = await asyncio.to_thread(
-                update_data, self.conn, messages.append
-            )
+            try:
+                report = await asyncio.wait_for(
+                    asyncio.to_thread(update_data, self.conn, messages.append),
+                    timeout=300,
+                )
+            except asyncio.TimeoutError:
+                _log_error("on_update_data", TimeoutError("update timeout 300s"))
+                _snack(self.page, "Обновление базы зависло — попробуйте позже", ok=False)
+                return
             v = report["version"]
             st = report["statuses"]
             if v.get("update_available"):
