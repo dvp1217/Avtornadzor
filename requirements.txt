@@ -1,6 +1,6 @@
-flet>=1.1,<2
-flet-cli>=1.1,<2
-flet-web>=1.1,<2
+flet==1.1.4
+flet-cli==1.1.4
+flet-web==1.1.4
 httpx>=0.27
 beautifulsoup4>=4.12
 snowballstemmer>=2.2

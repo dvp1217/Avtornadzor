@@ -44,9 +44,28 @@ def _snack(page: ft.Page, text: str, ok: bool = True) -> None:
         content=ft.Text(text, color=ft.Colors.WHITE),
         bgcolor=ft.Colors.GREEN if ok else ft.Colors.RED_400,
     )
-    page.overlay.append(sb)
-    sb.open = True
-    page.update()
+    try:
+        page.overlay.append(sb)
+        sb.open = True
+        page.update()
+    except Exception:  # noqa: BLE001 — запасной путь flet 1.x
+        try:
+            page.open(sb)
+        except Exception:  # noqa: BLE001
+            pass
+
+
+def _log_error(where: str, exc: BaseException) -> None:
+    """Пишет traceback в data/app_errors.log — диагностика без доступа к консоли."""
+    try:
+        import time
+        import traceback
+
+        with (config.DATA_DIR / "app_errors.log").open("a", encoding="utf-8") as f:
+            f.write(f"{time.strftime('%Y-%m-%d %H:%M:%S')} {where}: {exc!r}\n")
+            f.write(traceback.format_exc() + "\n")
+    except Exception:  # noqa: BLE001
+        pass
 
 
 def _dialog(page: ft.Page, dialog: ft.Control) -> None:
@@ -378,13 +397,19 @@ class App:
 
     # ------------------------------------------------------------ actions
     async def on_search(self, _e=None) -> None:
-        query = self.search_field.value.strip()
+        query = (self.search_field.value or "").strip()
         if not query:
+            _snack(
+                self.page,
+                "Введите запрос — например: расстояние от тепловой сети до здания",
+                ok=False,
+            )
             return
         self.last_query = query
-        self.progress.visible = True
-        self.page.update()
         try:
+            self.progress.visible = True
+            self.stats_line.value = "Ищу…"
+            self.page.update()
             use_llm = bool(self.ai_switch.value)
             topic = self.topic
             result = await asyncio.to_thread(
@@ -393,10 +418,14 @@ class App:
             self.render_answer(result)
             self.render_hits(result.hits, query)
         except Exception as exc:  # noqa: BLE001
+            _log_error("on_search", exc)
             _snack(self.page, f"Ошибка поиска: {exc}", ok=False)
         finally:
             self.progress.visible = False
-            self.page.update()
+            try:
+                self.refresh_stats()
+            except Exception:  # noqa: BLE001
+                self.page.update()
 
     def render_answer(self, result) -> None:
         if not result.answer:
@@ -583,7 +612,7 @@ class App:
         config.save_settings(settings)
         self._apply_topic_style()
         self.page.update()
-        if self.search_field.value.strip():
+        if (self.search_field.value or "").strip():
             await self.on_search()
 
     def _apply_topic_style(self) -> None:
