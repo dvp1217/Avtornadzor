@@ -51,6 +51,21 @@ class LlmClient:
         temperature: float = 0.1,
         max_tokens: int = 700,
     ) -> str:
+        try:
+            return self._chat(messages, temperature, max_tokens)
+        except LlmError:
+            raise
+        except Exception as exc:  # noqa: BLE001 — любая ошибка → LlmError
+            raise LlmError(
+                f"сбой ИИ-запроса ({self.base_url}): {type(exc).__name__}: {exc}"
+            ) from exc
+
+    def _chat(
+        self,
+        messages: list[dict],
+        temperature: float,
+        max_tokens: int,
+    ) -> str:
         from .. import config
 
         if config.load_settings().get("offline_mode") and not self._is_loopback(

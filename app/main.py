@@ -426,6 +426,10 @@ class App:
                     _log_error("on_search", TimeoutError("LLM timeout 180s"))
                     _snack(self.page, "ИИ не ответил — ищу без него", ok=False)
                     result = rag_ask(self.conn, query, 8, False, topic=topic)
+                    result.error = (
+                        "ИИ не ответил за 3 минуты — показан результат "
+                        "поиска без ответа ИИ"
+                    )
             else:
                 # Локальный FTS — миллисекунды: выполняем синхронно.
                 # В нативном рантайме (EXE/APK) asyncio.to_thread висел —
@@ -436,6 +440,12 @@ class App:
         except Exception as exc:  # noqa: BLE001
             _log_error("on_search", exc)
             _snack(self.page, f"Ошибка поиска: {exc}", ok=False)
+            try:
+                self._show_answer_error(
+                    f"Ошибка поиска: {exc} — подробности в data/app_errors.log"
+                )
+            except Exception:  # noqa: BLE001
+                pass
         finally:
             self.progress.visible = False
             try:
@@ -443,10 +453,33 @@ class App:
             except Exception:  # noqa: BLE001
                 self.page.update()
 
+    def _show_answer_error(self, text: str) -> None:
+        """Постоянная карточка ошибки (снекбар живёт 4 секунды — мало)."""
+        self.answer_card.visible = True
+        self.answer_card.bgcolor = ft.Colors.RED_50
+        self.answer_card.border_radius = 10
+        self.answer_card.padding = 14
+        self.answer_card.content = ft.Row(
+            [
+                ft.Icon(ft.Icons.ERROR, color=ft.Colors.RED_700),
+                ft.Text(text, size=13, color=ft.Colors.RED_900, expand=True),
+            ],
+            vertical_alignment=ft.CrossAxisAlignment.CENTER,
+        )
+        self.page.update()
+
     def render_answer(self, result) -> None:
         if not result.answer:
-            self.answer_card.visible = False
-            self.page.update()
+            if result.error:
+                # ИИ-ответ включён, но не пришёл — пункты найдены, покажем
+                # причину ПОСТОЯННО, а не снекбаром на 4 секунды.
+                self._show_answer_error(
+                    f"ИИ не ответил: {result.error} "
+                    "— ниже показаны найденные пункты без ответа ИИ."
+                )
+            else:
+                self.answer_card.visible = False
+                self.page.update()
             return
         chips = ft.Row(
             [

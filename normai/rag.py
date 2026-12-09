@@ -92,6 +92,8 @@ def ask(
         result.llm_used = True
     except LlmError as exc:
         result.error = str(exc)
+    except Exception as exc:  # noqa: BLE001 — пункты уже найдены: не теряем их
+        result.error = f"ИИ недоступен: {type(exc).__name__}: {exc}"
     return result
 
 

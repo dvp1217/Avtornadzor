@@ -115,6 +115,28 @@ async def main() -> int:
 
         print(f"[*] TextField _i={tf['_i']}, Button _i={btn['_i']}")
 
+        # режим --llm: включаем тумблер «ИИ-ответ» (LLM недоступен → ждём карточку ошибки)
+        if "--llm" in sys.argv:
+            sw = next(
+                (
+                    n
+                    for n in controls.values()
+                    if n.get("_c") == "Switch" and contains_str(n, "ИИ-ответ")
+                ),
+                None,
+            )
+            if sw:
+                await ws.send(
+                    pack(
+                        UPDATE_CONTROL_PROPS,
+                        {"id": sw["_i"], "props": {"value": True}},
+                    )
+                )
+                await asyncio.sleep(0.3)
+                print(f"[*] ИИ-ответ включён (Switch _i={sw['_i']})")
+            else:
+                print("[x] тумблер «ИИ-ответ» не найден")
+
         # 1) ввод запроса (как это сделал бы клиент)
         if "--empty" not in sys.argv:
             await ws.send(
@@ -193,6 +215,26 @@ async def main() -> int:
         print("---- вердикт ----")
         print("статистика:", stats.get("value") if stats else "нет")
         print("пусто-состояние:", "ДА" if empty else "нет")
+        hits_cards = sum(
+            1
+            for n in controls.values()
+            if n.get("_c") == "Text"
+            and isinstance(n.get("value"), str)
+            and n["value"].startswith("СП ")
+        )
+        print("карточки-хиты (СП *):", hits_cards)
+        llm_err = next(
+            (
+                n.get("value")
+                for n in controls.values()
+                if n.get("_c") == "Text"
+                and isinstance(n.get("value"), str)
+                and ("ИИ не ответил" in n["value"] or "LLM недоступен" in n["value"]
+                     or "Ошибка поиска" in n["value"])
+            ),
+            None,
+        )
+        print("карточка-ошибка ИИ:", (llm_err or "нет")[:120])
     return 0
 
 
