@@ -542,7 +542,7 @@ class App:
             self.progress.visible = True
             self.stats_line.value = "Ищу…"
             self.page.update()
-            result = rag_ask(self.conn, query, 8, False, topic=topic)
+            result = rag_ask(self.conn, query, 12, False, topic=topic)
             _log_note("search/local", f"hits={len(result.hits)}")
             self.render_hits(result.hits, query)
             _log_note("search/render_hits", "ok")
@@ -569,7 +569,7 @@ class App:
                 self.page.update()
                 llm = await asyncio.wait_for(
                     asyncio.to_thread(
-                        lambda: rag_ask(self.conn, query, 8, True, topic=topic)
+                        lambda: rag_ask(self.conn, query, 12, True, topic=topic)
                     ),
                     timeout=180,
                 )

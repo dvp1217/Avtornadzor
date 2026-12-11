@@ -26,7 +26,9 @@ from .miniyaml import loads_frontmatter
 _ANCHOR_RE = re.compile(r"\s*\^[a-z0-9\-]+$", re.I)
 _WIKI_RE = re.compile(r"\[\[([^\]|]+)(?:\|[^\]]+)?\]\]")
 _MD_LINK_RE = re.compile(r"\[([^\]]*)\]\([^)]*\)")
-_CLAUSE_START_RE = re.compile(r"^(\d+(?:\.\d+)+(?:[а-яa-z])?)\s+(\S.*)$")
+_CLAUSE_START_RE = re.compile(
+    r"^((?:\d+(?:\.\d+)+(?:[а-яa-z])?|[А-ЯA-Z]\.\d+))\s+(\S.*)$"
+)
 _SECTION_RE = re.compile(r"^##\s+(\d+(?:\.\d+)*)\s+(.+)$")
 _APPENDIX_RE = re.compile(
     r"^(Приложение\s+[А-ЯA-Z]|Прил\.\s*[А-ЯA-Z])\.?\s*(.*)$", re.I
