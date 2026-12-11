@@ -140,6 +140,7 @@ def _dialog(page: ft.Page, dialog: ft.Control) -> None:
     try:
         page.overlay.append(dialog)
         dialog.open = True
+        dialog._in_overlay = True
         page.update()
     except Exception:  # noqa: BLE001
         pass
@@ -157,10 +158,11 @@ def _close_dialog(page: ft.Page, dialog: ft.Control) -> None:
         page.update()
     except Exception as exc:  # noqa: BLE001
         _log_error("dialog/close_open_flag", exc)
-    try:
-        page.overlay.remove(dialog)
-    except Exception as exc:  # noqa: BLE001
-        _log_error("dialog/close_overlay_remove", exc)
+    if getattr(dialog, "_in_overlay", False):
+        try:
+            page.overlay.remove(dialog)
+        except Exception as exc:  # noqa: BLE001
+            _log_error("dialog/close_overlay_remove", exc)
 
 
 class App:
@@ -185,7 +187,12 @@ class App:
             content="Найти", icon=ft.Icons.SEARCH, on_click=self.on_search
         )
         self.ai_switch = ft.Switch(label="ИИ-ответ", value=False, on_change=self.on_toggle_ai)
-        self.ai_state = ft.Text("LLM выключен — режим поиска", size=12, color=ft.Colors.GREY_600)
+        self.ai_state = ft.Text(
+            "LLM выключен — режим поиска",
+            size=12,
+            color=ft.Colors.GREY_600,
+            expand=True,
+        )
         settings = config.load_settings()
         self.topic: str | None = settings.get("active_topic")
         self.offline_switch = ft.Switch(
@@ -234,6 +241,7 @@ class App:
         page.title = f"{APP_TITLE} — нормы на площадке"
         page.padding = 0
         page.theme_mode = ft.ThemeMode.LIGHT
+        page.bgcolor = ft.Colors.WHITE
         try:
             page.window.width = 1100
             page.window.height = 780
@@ -282,16 +290,17 @@ class App:
             vertical_alignment=ft.CrossAxisAlignment.CENTER,
         )
 
+        # ВАЖНО: без wrap=True и без Container(expand=True) — Expanded внутри
+        # Wrap недопустим в Flutter: на desktop раскладка падала и серый
+        # «ошибочный» блок закрывал всё ниже (чипы, область результатов).
         controls_row = ft.Row(
             [
                 self.ai_switch,
                 self.ai_state,
-                ft.Container(expand=True),
                 self.offline_switch,
                 self.offline_state,
             ],
             vertical_alignment=ft.CrossAxisAlignment.CENTER,
-            wrap=True,
         )
 
         # чипы тематических пакетов (акцент — тепловые сети)
@@ -353,6 +362,7 @@ class App:
                 ft.Container(
                     content=self.results_col,
                     expand=True,
+                    bgcolor=ft.Colors.WHITE,
                     padding=ft.Padding.symmetric(vertical=4, horizontal=14),
                 ),
             ],
