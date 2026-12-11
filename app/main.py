@@ -56,14 +56,27 @@ def _snack(page: ft.Page, text: str, ok: bool = True) -> None:
 
 
 def _log_error(where: str, exc: BaseException) -> None:
-    """Пишет traceback в data/app_errors.log — диагностика без доступа к консоли."""
+    """Пишет traceback в data/app_errors.log — диагностика без доступа к консоли.
+
+    Если каталог данных недоступен — фолбэк в текущий каталог; в крайнем
+    случае молчит (не должен ронять обработчик).
+    """
     try:
         import time
         import traceback
+        from pathlib import Path
 
-        with (config.DATA_DIR / "app_errors.log").open("a", encoding="utf-8") as f:
-            f.write(f"{time.strftime('%Y-%m-%d %H:%M:%S')} {where}: {exc!r}\n")
-            f.write(traceback.format_exc() + "\n")
+        text = (
+            f"{time.strftime('%Y-%m-%d %H:%M:%S')} {where}: {exc!r}\n"
+            f"{traceback.format_exc()}\n"
+        )
+        for path in (config.DATA_DIR / "app_errors.log", Path.cwd() / "app_errors.log"):
+            try:
+                with path.open("a", encoding="utf-8") as f:
+                    f.write(text)
+                return
+            except Exception:  # noqa: BLE001
+                continue
     except Exception:  # noqa: BLE001
         pass
 
@@ -138,7 +151,32 @@ class App:
         )
         self.offline_state = ft.Text("", size=12, color=ft.Colors.GREY_600)
         self.progress = ft.ProgressBar(visible=False, height=4)
-        self.results_col = ft.Column(spacing=10, expand=True)
+        self.results_col = ft.Column(
+            spacing=10,
+            expand=True,
+            controls=[
+                ft.Container(
+                    padding=20,
+                    content=ft.Column(
+                        [
+                            ft.Text(
+                                "Здесь появятся найденные пункты норм.",
+                                size=14,
+                                color=ft.Colors.GREY_600,
+                            ),
+                            ft.Text(
+                                "Введите запрос с площадки и нажмите «Найти» — "
+                                "например: расстояние от тепловой сети до здания, "
+                                "уклон трубопровода.",
+                                size=13,
+                                color=ft.Colors.GREY_500,
+                            ),
+                        ],
+                        spacing=6,
+                    ),
+                )
+            ],
+        )
         self.stats_line = ft.Text("", size=12, color=ft.Colors.GREY_600)
         self.answer_card = ft.Container(visible=False)
         self.update_banner = ft.Container(visible=False)
@@ -432,36 +470,17 @@ class App:
             )
             return
         self.last_query = query
+        topic = self.topic
+        # ---- 1) локальный FTS: миллисекунды, карточки сразу на экране ----
         try:
             self.progress.visible = True
             self.stats_line.value = "Ищу…"
             self.page.update()
-            topic = self.topic
-            if bool(self.ai_switch.value):
-                try:
-                    result = await asyncio.wait_for(
-                        asyncio.to_thread(
-                            lambda: rag_ask(self.conn, query, 8, True, topic=topic)
-                        ),
-                        timeout=180,
-                    )
-                except asyncio.TimeoutError:
-                    _log_error("on_search", TimeoutError("LLM timeout 180s"))
-                    _snack(self.page, "ИИ не ответил — ищу без него", ok=False)
-                    result = rag_ask(self.conn, query, 8, False, topic=topic)
-                    result.error = (
-                        "ИИ не ответил за 3 минуты — показан результат "
-                        "поиска без ответа ИИ"
-                    )
-            else:
-                # Локальный FTS — миллисекунды: выполняем синхронно.
-                # В нативном рантайме (EXE/APK) asyncio.to_thread висел —
-                # обработчик молча не отрабатывал, пока поиск шёл в потоке.
-                result = rag_ask(self.conn, query, 8, False, topic=topic)
-            self.render_answer(result)
+            result = rag_ask(self.conn, query, 8, False, topic=topic)
             self.render_hits(result.hits, query)
+            _snack(self.page, f"Найдено пунктов: {len(result.hits)}", ok=True)
         except Exception as exc:  # noqa: BLE001
-            _log_error("on_search", exc)
+            _log_error("on_search/local", exc)
             _snack(self.page, f"Ошибка поиска: {exc}", ok=False)
             try:
                 self._show_answer_error(
@@ -469,12 +488,57 @@ class App:
                 )
             except Exception:  # noqa: BLE001
                 pass
-        finally:
             self.progress.visible = False
             try:
                 self.refresh_stats()
             except Exception:  # noqa: BLE001
+                pass
+            return
+        # ---- 2) ответ ИИ (если включён): карточки уже видны, ждём отдельно ----
+        if bool(self.ai_switch.value):
+            try:
+                self.stats_line.value = "Ищу ответ ИИ…"
                 self.page.update()
+                llm = await asyncio.wait_for(
+                    asyncio.to_thread(
+                        lambda: rag_ask(self.conn, query, 8, True, topic=topic)
+                    ),
+                    timeout=180,
+                )
+            except asyncio.TimeoutError:
+                _log_error("on_search/llm", TimeoutError("LLM timeout 180s"))
+                llm = result
+                llm.error = (
+                    "ИИ не ответил за 3 минуты — показан результат поиска "
+                    "без ответа ИИ"
+                )
+            except asyncio.CancelledError:
+                # Задача обработчика отменена (закрытие сессии и т.п.):
+                # карточки уже на экране — фиксируем в лог и выходим.
+                _log_error("on_search/llm", asyncio.CancelledError())
+                llm = result
+                llm.error = "поиск прерван — показан результат без ответа ИИ"
+            except Exception as exc:  # noqa: BLE001
+                _log_error("on_search/llm", exc)
+                llm = result
+                llm.error = f"ИИ недоступен: {exc}"
+            try:
+                self.render_answer(llm)
+            except Exception as exc:  # noqa: BLE001
+                _log_error("on_search/render", exc)
+        else:
+            try:
+                self.render_answer(result)
+            except Exception as exc:  # noqa: BLE001
+                _log_error("on_search/render", exc)
+        self.progress.visible = False
+        try:
+            self.refresh_stats()
+        except Exception:  # noqa: BLE001
+            try:
+                self.page.update()
+            except Exception:  # noqa: BLE001
+                pass
 
     def _show_answer_error(self, text: str) -> None:
         """Постоянная карточка ошибки (снекбар живёт 4 секунды — мало)."""
