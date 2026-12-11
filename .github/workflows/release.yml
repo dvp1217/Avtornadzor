@@ -145,10 +145,15 @@ jobs:
           if ($zipErr -and -not (Test-Path $zip)) { Fail "Архив не создан. $zipErr" }
           if (-not (Test-Path $zip)) { Fail "Архив пуст. $zipErr" }
           Write-Output "::notice::ZIP=$((Get-Item $zip).Length) bytes"
+          # отдельный ассет: свежая БД для обновления «по кнопке» без замены программы
+          Copy-Item -Force -Path "data\normai.db" -Destination ".\normai.db" -ErrorAction Stop
+          Write-Output "::notice::DB asset=$((Get-Item normai.db).Length) bytes"
       - uses: actions/upload-artifact@v4
         with:
           name: windows-build
-          path: iinzhener-*.zip
+          path: |
+            iinzhener-*.zip
+            normai.db
 
   build-android:
     runs-on: ubuntu-latest

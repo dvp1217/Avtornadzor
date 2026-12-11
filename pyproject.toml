@@ -1,6 +1,6 @@
 [project]
 name = "iinzhener"
-version = "1.0.6"
+version = "1.0.7"
 description = "ИИ инженер — локальный ИИ-справочник нормативных допусков и расстояний (СП, ГОСТ, СНиП) для строительной площадки"
 readme = "README.md"
 requires-python = ">=3.10"

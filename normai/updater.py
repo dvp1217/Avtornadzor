@@ -24,6 +24,106 @@ def _version_tuple(v: str) -> tuple[int, ...]:
     return tuple(int(p) for p in parts[:4]) or (0,)
 
 
+def _is_sqlite(path) -> bool:
+    """Файл похож на SQLite-базу (заголовок «SQLite format 3\0»)."""
+    try:
+        from pathlib import Path
+
+        with Path(path).open("rb") as f:
+            return f.read(16).startswith(b"SQLite format 3")
+    except OSError:
+        return False
+
+
+def check_db_update(
+    repo: Optional[str] = None, timeout: float = 10.0, db_path=None
+) -> dict:
+    """Если в последнем релизе есть asset normai.db новее локального — обновление есть.
+
+    Сравнивает дату ассета с mtime локального файла. Нет локальной базы
+    или нет ассета — тихий отказ (обновление приходит с полным пакетом).
+    """
+    from datetime import datetime, timezone
+
+    from pathlib import Path
+
+    repo = repo or config.load_settings().get("update_repo") or "dvp1217/Avtornadzor"
+    db_path = Path(db_path or (config.DATA_DIR / "normai.db"))
+    result = {
+        "update_available": False,
+        "url": None,
+        "updated_at": None,
+        "error": None,
+    }
+    if config.load_settings().get("offline_mode"):
+        result["error"] = "оффлайн-режим"
+        return result
+    if not db_path.is_file():
+        return result
+    local_mtime = datetime.fromtimestamp(db_path.stat().st_mtime, tz=timezone.utc)
+    headers = {"Accept": "application/vnd.github+json", "User-Agent": "iinzhener"}
+    import ssl
+
+    try:
+        ssl_ctx = ssl.create_default_context()
+    except Exception:  # noqa: BLE001
+        ssl_ctx = True
+    try:
+        with httpx.Client(
+            timeout=timeout, headers=headers, follow_redirects=True, verify=ssl_ctx
+        ) as client:
+            resp = client.get(f"https://api.github.com/repos/{repo}/releases/latest")
+            if resp.status_code != 200:
+                result["error"] = f"HTTP {resp.status_code}"
+                return result
+            data = resp.json()
+            asset = next(
+                (a for a in data.get("assets", []) if a.get("name") == "normai.db"),
+                None,
+            )
+            if not asset or not asset.get("updated_at"):
+                return result
+            updated = datetime.fromisoformat(
+                asset["updated_at"].replace("Z", "+00:00")
+            )
+            # запас 60 секунд — чтобы не гоняться за часами сборки
+            if updated > local_mtime.replace(tzinfo=timezone.utc) + __import__(
+                "datetime"
+            ).timedelta(seconds=60):
+                result["update_available"] = True
+                result["url"] = asset.get("browser_download_url")
+                result["updated_at"] = asset["updated_at"]
+    except (httpx.HTTPError, ValueError) as exc:
+        result["error"] = str(exc)
+    return result
+
+
+def download_db_update(url: str, db_path=None, timeout: float = 120.0):
+    """Скачивает normai.db во временный файл .db.new (подмену делает вызывающий)."""
+    from pathlib import Path
+
+    db_path = Path(db_path or (config.DATA_DIR / "normai.db"))
+    tmp = db_path.with_name(db_path.name + ".new")
+    import ssl
+
+    try:
+        ssl_ctx = ssl.create_default_context()
+    except Exception:  # noqa: BLE001
+        ssl_ctx = True
+    with httpx.Client(
+        timeout=timeout, follow_redirects=True, verify=ssl_ctx
+    ) as client:
+        with client.stream("GET", url) as resp:
+            resp.raise_for_status()
+            with tmp.open("wb") as f:
+                for chunk in resp.iter_bytes():
+                    f.write(chunk)
+    if not _is_sqlite(tmp):
+        tmp.unlink(missing_ok=True)
+        raise ValueError("скачанный файл не является SQLite-базой")
+    return tmp
+
+
 def check_app_version(
     repo: Optional[str] = None, timeout: float = 10.0
 ) -> dict:

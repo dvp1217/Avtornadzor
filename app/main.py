@@ -842,30 +842,71 @@ class App:
             )
 
     # ------------------------------------------------------- автообновление
-    def _version_check_bg(self) -> None:
-        """Фоновая проверка новой версии (GitHub) при запуске."""
-        from normai.updater import check_app_version
+    def _swap_db(self, tmp) -> None:
+        """Подменяет normai.db скачанным файлом: бэкап, чистка WAL, reconnect."""
+        import os
+        import shutil
 
+        db_path = config.DATA_DIR / "normai.db"
+        try:
+            self.conn.close()
+        except Exception:  # noqa: BLE001
+            pass
+        backup = db_path.with_name(db_path.name + ".bak")
+        try:
+            shutil.copy2(db_path, backup)
+        except OSError:  # noqa: BLE001
+            pass
+        for suffix in ("-wal", "-shm"):
+            try:
+                db_path.with_name(db_path.name + suffix).unlink(missing_ok=True)
+            except OSError:  # noqa: BLE001
+                pass
+        os.replace(tmp, db_path)
+        self.conn = connect()
+
+    def _version_check_bg(self) -> None:
+        """Фоновая проверка при запуске: новая версия ИЛИ новая база данных."""
+        from normai.updater import check_app_version, check_db_update
+
+        msg = None
+        url = None
         try:
             v = check_app_version()
         except Exception:  # noqa: BLE001
-            return
-        if not v.get("update_available"):
+            v = {"update_available": False}
+        if v.get("update_available"):
+            msg = f"Доступна новая версия {v['latest']} (установлена {v['current']})"
+            url = v.get("url")
+        else:
+            # содержимое (БД) обновляется без замены программы — кнопкой ниже
+            try:
+                db = check_db_update()
+            except Exception:  # noqa: BLE001
+                db = {}
+            if db.get("update_available"):
+                msg = (
+                    "Доступна новая база данных — нажмите «Обновить базу» "
+                    "(в настройках или в шапке)"
+                )
+                repo = config.load_settings().get("update_repo") or "dvp1217/Avtornadzor"
+                url = f"https://github.com/{repo}/releases"
+        if not msg:
             return
         try:
             row = self.update_banner.content
-            row.controls[1].value = (
-                f"Доступна новая версия {v['latest']} (установлена {v['current']})"
-            )
+            row.controls[1].value = msg
             if len(row.controls) < 3:
                 row.controls.append(
                     ft.Button(
                         content="Открыть",
                         icon=ft.Icons.LINK,
-                        url=v["url"],
+                        url=url,
                         on_click=None,
                     )
                 )
+            elif url:
+                row.controls[2].url = url
             self.update_banner.visible = True
             self.page.update()
         except Exception:  # noqa: BLE001
@@ -887,8 +928,29 @@ class App:
         _snack(self.page, "Обновление базы запущено…")
         messages: list[str] = []
         try:
-            from normai.updater import update_data
+            from normai.updater import (
+                check_db_update,
+                download_db_update,
+                update_data,
+            )
 
+            # 1) содержимое: свежая normai.db из последнего релиза —
+            #    обновление без перекачки всей программы
+            info = await asyncio.to_thread(check_db_update)
+            if info.get("update_available") and info.get("url"):
+                tmp = await asyncio.to_thread(download_db_update, info["url"])
+                self._swap_db(tmp)
+                _snack(
+                    self.page,
+                    "База данных обновлена из релиза "
+                    f"({(info.get('updated_at') or '')[:10]}) — программа не менялась",
+                )
+                self.refresh_stats()
+                if self.last_query:
+                    await self.on_search()
+                return
+
+            # 2) привычный поток: версия приложения + статусы документов
             try:
                 report = await asyncio.wait_for(
                     asyncio.to_thread(update_data, self.conn, messages.append),
