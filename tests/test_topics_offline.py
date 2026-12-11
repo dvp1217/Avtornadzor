@@ -201,3 +201,24 @@ def test_docs_needing_status(tmp_path):
     assert "СП 1.11111.2020" in codes  # без статуса
     assert "СП 2.22222.2020" in codes  # давняя проверка
     conn.close()
+
+
+def test_chat_empty_answer_raises(monkeypatch, tmp_path):
+    """Пустой ответ модели (qwen3 съел лимит на «мышление») → LlmError, не тишина."""
+    import pytest
+
+    monkeypatch.setenv("NORMAI_DATA", str(tmp_path))
+    import importlib
+
+    import normai.config as cfg
+
+    importlib.reload(cfg)
+    from normai.llm.client import LlmClient, LlmError
+
+    client = LlmClient(base_url="http://127.0.0.1:9/v1", model="m")
+    monkeypatch.setattr(client, "_chat", lambda *a, **k: "")
+    with pytest.raises(LlmError, match="пустой ответ"):
+        client.chat([{"role": "user", "content": "x"}])
+
+    monkeypatch.setattr(client, "_chat", lambda *a, **k: "  ответ  ")
+    assert client.chat([{"role": "user", "content": "x"}]) == "ответ"

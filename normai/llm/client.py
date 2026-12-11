@@ -49,16 +49,35 @@ class LlmClient:
         self,
         messages: list[dict],
         temperature: float = 0.1,
-        max_tokens: int = 700,
+        max_tokens: int = 2048,
     ) -> str:
+        from .. import config
+
         try:
-            return self._chat(messages, temperature, max_tokens)
+            override = int(config.load_settings().get("llm_max_tokens") or 0)
+            if override > 0:
+                max_tokens = override
+        except (TypeError, ValueError):
+            pass
+        try:
+            text = self._chat(messages, temperature, max_tokens)
         except LlmError:
             raise
         except Exception as exc:  # noqa: BLE001 — любая ошибка → LlmError
             raise LlmError(
                 f"сбой ИИ-запроса ({self.base_url}): {type(exc).__name__}: {exc}"
             ) from exc
+        text = (text or "").strip()
+        if not text:
+            # типично для qwen3: «мышлением» съедает лимит токенов,
+            # итоговый content пуст — раньше карточка молча пропадала
+            raise LlmError(
+                "модель вернула пустой ответ: лимит "
+                f"{max_tokens} токенов израсходован на внутренние рассуждения. "
+                "Увеличьте llm_max_tokens в data/settings.json или возьмите "
+                "модель без режима рассуждений (например, qwen2.5:7b)."
+            )
+        return text
 
     def _chat(
         self,

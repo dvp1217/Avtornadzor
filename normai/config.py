@@ -14,7 +14,7 @@ import tempfile
 from pathlib import Path
 
 APP_NAME = "ИИ инженер"
-VERSION = "1.0.7"
+VERSION = "1.0.8"
 
 # Корень проекта (каталог, в котором лежит папка normai/).
 # В собранной версии (EXE/APK) это каталог внутри сборки.
@@ -159,6 +159,9 @@ DEFAULT_SETTINGS: dict = {
     "llm_base_url": "http://127.0.0.1:8080/v1",
     "llm_model": "qwen2.5-7b-instruct",
     "llm_timeout_sec": 120,
+    # Лимит токенов ответа: у моделей с «мышлением» (qwen3) расходуются
+    # и на рассуждения — 700 не хватало, ответ выходил пустым.
+    "llm_max_tokens": 2048,
     # Онлайн-проверка статусов (protect.gost.ru / api.faufcc.ru)
     "status_check_enabled": True,
     "http_timeout_sec": 15,
