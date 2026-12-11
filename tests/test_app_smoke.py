@@ -63,7 +63,8 @@ def test_hit_card_and_dialog(app):
     card = application._hit_card(hits[0], "расстояние")
     assert card is not None
     application.on_open_hit(hits[0])  # открывает AlertDialog
-    assert page.overlay.append.called
+    # канонический путь flet 1.x (show_dialog), overlay — запасной
+    assert page.show_dialog.called
 
 
 def test_answer_render(app):
@@ -76,4 +77,16 @@ def test_answer_render(app):
 def test_settings_dialog(app):
     application, page = app
     application.on_settings(None)
+    assert page.show_dialog.called
+
+
+def test_dialog_fallback_overlay(app):
+    """Если show_dialog недоступен — диалог идёт через overlay + open."""
+    application, page = app
+    page.show_dialog.side_effect = AttributeError("no show_dialog")
+    application.on_settings(None)
     assert page.overlay.append.called
+    import app.main as app_main
+
+    dlg = page.overlay.append.call_args[0][0]
+    app_main._close_dialog(page, dlg)  # закрытие не должно бросать

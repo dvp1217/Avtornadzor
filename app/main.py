@@ -69,17 +69,40 @@ def _log_error(where: str, exc: BaseException) -> None:
 
 
 def _dialog(page: ft.Page, dialog: ft.Control) -> None:
-    page.overlay.append(dialog)
-    dialog.open = True
-    page.update()
+    """Показать диалог.
+
+    Канонический путь flet 1.x — show_dialog (стек Dialogs): именно он
+    корректно маршрутизирует события кнопок на desktop. Старый путь
+    (overlay + open) оставлен запасным — на desktop-сборке он может
+    отрисовать диалог, но не закрываться и не реагировать на клики.
+    """
+    try:
+        page.show_dialog(dialog)
+        return
+    except Exception:  # noqa: BLE001
+        pass
+    try:
+        page.overlay.append(dialog)
+        dialog.open = True
+        page.update()
+    except Exception:  # noqa: BLE001
+        pass
 
 
 def _close_dialog(page: ft.Page, dialog: ft.Control) -> None:
-    dialog.open = False
-    page.update()
+    """Закрыть диалог: pop_dialog + страховки (никогда не бросаем)."""
+    try:
+        page.pop_dialog()
+    except Exception:  # noqa: BLE001
+        pass
+    try:
+        dialog.open = False
+        page.update()
+    except Exception:  # noqa: BLE001
+        pass
     try:
         page.overlay.remove(dialog)
-    except ValueError:
+    except Exception:  # noqa: BLE001
         pass
 
 
@@ -841,7 +864,11 @@ class App:
                 on_click=lambda e: _close_dialog(self.page, dlg),
             ),
         ]
-        _dialog(self.page, dlg)
+        try:
+            _dialog(self.page, dlg)
+        except Exception as exc:  # noqa: BLE001
+            _log_error("on_settings", exc)
+            _snack(self.page, f"Ошибка настроек: {exc}", ok=False)
 
     async def on_check_version(self, dlg=None) -> None:
         """Ручная проверка новой версии приложения."""
