@@ -55,6 +55,48 @@ def _snack(page: ft.Page, text: str, ok: bool = True) -> None:
             pass
 
 
+def _contains_text(ctrl, needle: str) -> bool:
+    """Рекурсивно ищет подстроку в value/content/controls дерева контролов."""
+    try:
+        v = getattr(ctrl, "value", None)
+        if isinstance(v, str) and needle in v:
+            return True
+        for attr in ("content", "controls", "text", "title", "actions", "hint_text"):
+            child = getattr(ctrl, attr, None)
+            if child is None:
+                continue
+            if isinstance(child, str):
+                if needle in child:
+                    return True
+            elif isinstance(child, (list, tuple)):
+                if any(_contains_text(x, needle) for x in child):
+                    return True
+            elif isinstance(child, object):
+                if _contains_text(child, needle):
+                    return True
+    except Exception:  # noqa: BLE001
+        return False
+    return False
+
+
+def _log_note(where: str, text: str = "") -> None:
+    """Информационная пометка в app_errors.log — «дошел ли обработчик вообще»."""
+    try:
+        import time
+        from pathlib import Path
+
+        line = f"{time.strftime('%Y-%m-%d %H:%M:%S')} NOTE {where}: {text}\n"
+        for path in (config.DATA_DIR / "app_errors.log", Path.cwd() / "app_errors.log"):
+            try:
+                with path.open("a", encoding="utf-8") as f:
+                    f.write(line)
+                return
+            except Exception:  # noqa: BLE001
+                continue
+    except Exception:  # noqa: BLE001
+        pass
+
+
 def _log_error(where: str, exc: BaseException) -> None:
     """Пишет traceback в data/app_errors.log — диагностика без доступа к консоли.
 
@@ -91,9 +133,10 @@ def _dialog(page: ft.Page, dialog: ft.Control) -> None:
     """
     try:
         page.show_dialog(dialog)
+        _log_note("dialog/open", "show_dialog ok")
         return
-    except Exception:  # noqa: BLE001
-        pass
+    except Exception as exc:  # noqa: BLE001
+        _log_error("dialog/open_show", exc)
     try:
         page.overlay.append(dialog)
         dialog.open = True
@@ -106,17 +149,18 @@ def _close_dialog(page: ft.Page, dialog: ft.Control) -> None:
     """Закрыть диалог: pop_dialog + страховки (никогда не бросаем)."""
     try:
         page.pop_dialog()
-    except Exception:  # noqa: BLE001
-        pass
+        _log_note("dialog/close", "pop_dialog ok")
+    except Exception as exc:  # noqa: BLE001
+        _log_error("dialog/close_pop", exc)
     try:
         dialog.open = False
         page.update()
-    except Exception:  # noqa: BLE001
-        pass
+    except Exception as exc:  # noqa: BLE001
+        _log_error("dialog/close_open_flag", exc)
     try:
         page.overlay.remove(dialog)
-    except Exception:  # noqa: BLE001
-        pass
+    except Exception as exc:  # noqa: BLE001
+        _log_error("dialog/close_overlay_remove", exc)
 
 
 class App:
@@ -340,15 +384,26 @@ class App:
                 spacing=0,
             )
         )
-        self._apply_topic_style()
-        self._update_offline_state()
-        self.refresh_stats()
-        self.show_hint()
-        # автообновление: фоновая проверка новой версии при запуске
-        if config.load_settings().get("auto_update_check", True):
-            import threading
+        # Всё после page.add — под защитой: исключение здесь молча ломало
+        # страницу (клиент переставал рисовать и реагировать на клики).
+        try:
+            self._apply_topic_style()
+            self._update_offline_state()
+            self.refresh_stats()
+            self.show_hint()
+            _log_note(
+                "startup",
+                f"v{__version__} data_dir={config.DATA_DIR} "
+                f"placeholder_ok={_contains_text(self.results_col, 'Здесь появятся')} "
+                f"results_controls={len(self.results_col.controls)}",
+            )
+            # автообновление: фоновая проверка новой версии при запуске
+            if config.load_settings().get("auto_update_check", True):
+                import threading
 
-            threading.Thread(target=self._version_check_bg, daemon=True).start()
+                threading.Thread(target=self._version_check_bg, daemon=True).start()
+        except Exception as exc:  # noqa: BLE001
+            _log_error("build_post_add", exc)
 
     # ------------------------------------------------------------- helpers
     def refresh_stats(self) -> None:
@@ -471,13 +526,16 @@ class App:
             return
         self.last_query = query
         topic = self.topic
+        _log_note("search", f"query={query[:80]!r} ai={bool(self.ai_switch.value)}")
         # ---- 1) локальный FTS: миллисекунды, карточки сразу на экране ----
         try:
             self.progress.visible = True
             self.stats_line.value = "Ищу…"
             self.page.update()
             result = rag_ask(self.conn, query, 8, False, topic=topic)
+            _log_note("search/local", f"hits={len(result.hits)}")
             self.render_hits(result.hits, query)
+            _log_note("search/render_hits", "ok")
             _snack(self.page, f"Найдено пунктов: {len(result.hits)}", ok=True)
         except Exception as exc:  # noqa: BLE001
             _log_error("on_search/local", exc)
@@ -522,8 +580,14 @@ class App:
                 _log_error("on_search/llm", exc)
                 llm = result
                 llm.error = f"ИИ недоступен: {exc}"
+            _log_note(
+                "search/llm",
+                f"answer={bool(getattr(llm, 'answer', None))} "
+                f"error={bool(getattr(llm, 'error', None))}",
+            )
             try:
                 self.render_answer(llm)
+                _log_note("search/render_answer", "ok")
             except Exception as exc:  # noqa: BLE001
                 _log_error("on_search/render", exc)
         else:
@@ -988,7 +1052,11 @@ class App:
 
 
 def main(page: ft.Page) -> None:
-    App(page)
+    try:
+        App(page)
+    except Exception as exc:  # noqa: BLE001
+        _log_error("main/build", exc)
+        raise
 
 
 def run() -> None:
