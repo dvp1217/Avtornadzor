@@ -1,0 +1,246 @@
+name: Сборка релиза
+
+# Сборка EXE и APK на серверах GitHub + прикрепление файлов к релизу.
+# Запуск: push тега v* или вручную (workflow_dispatch).
+on:
+  push:
+    tags: ["v*"]
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "Тег релиза"
+        required: false
+        default: "v1.0.0"
+
+permissions:
+  contents: write
+
+# Кириллица в stdout python: на части Windows-раннеров ANSI = cp1252 без «Б» →
+# UnicodeEncodeError в print(). UTF8-режим делает вывод детерминированным.
+env:
+  PYTHONUTF8: "1"
+  PYTHONIOENCODING: "utf-8"
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+      - name: Установка зависимостей
+        run: pip install -r requirements.txt pytest
+      - name: Тесты
+        run: pytest -q
+      - name: Точка входа сборки (корневой main.py)
+        run: python -c "import main; assert callable(main.main) and callable(main.run)"
+
+  build-windows:
+    runs-on: windows-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+      - name: Установка зависимостей
+        run: pip install -r requirements.txt
+      # Шаги раздельные + ::error::-аннотации: текст ошибки виден через API
+      # (логи CI из песочницы недоступны).
+      - name: Клонирование корпуса
+        shell: bash
+        run: |
+          for i in 1 2 3; do
+            git clone --depth 1 https://github.com/ivan-in-sky/norm-md-db data/corpus/norm-md-db && exit 0
+            echo "clone попытка $i не удалась, повтор через 10с..."
+            rm -rf data/corpus
+            sleep 10
+          done
+          echo "::error::git clone norm-md-db failed after 3 attempts"
+          exit 1
+      - name: Инициализация БД
+        shell: bash
+        run: |
+          if ! out=$(python -m normai.cli init 2>&1); then
+            err=$(printf '%s\n' "$out" | tr -d '\r' | tail -60)
+            echo "::error::normai init failed:%0A${err//$'\n'/%0A}"
+            exit 1
+          fi
+          echo "$out"
+      - name: Импорт корпуса
+        shell: bash
+        run: |
+          if ! out=$(python -m normai.cli import-md data/corpus/norm-md-db/data 2>&1); then
+            err=$(printf '%s\n' "$out" | tr -d '\r' | tail -40)
+            echo "::error::import-md failed:%0A${err//$'\n'/%0A}"
+            exit 1
+          fi
+          echo "$out"
+      - name: Импорт пакета tepl_seti
+        shell: bash
+        run: |
+          if ! out=$(python -m normai.cli pack-import tepl_seti 2>&1); then
+            err=$(printf '%s\n' "$out" | tr -d '\r' | tail -40)
+            echo "::error::pack-import failed:%0A${err//$'\n'/%0A}"
+            exit 1
+          fi
+          echo "$out"
+      - name: Удаление сырого корпуса
+        shell: bash
+        run: rm -rf data/corpus
+      - name: Сборка EXE
+        shell: bash
+        run: |
+          if ! out=$(flet build windows . --yes 2>&1); then
+            err=$(printf '%s\n' "$out" | tr -d '\r' | tail -60)
+            echo "::error::flet build failed:%0A${err//$'\n'/%0A}"
+            exit 1
+          fi
+          echo "$out"
+      - name: Добавить БД в сборку
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = "Continue"
+          function Fail([string]$msg) {
+            $enc = $msg -replace "\r\n", "%0A" -replace "\n", "%0A"
+            Write-Output "::error::$enc"
+            exit 1
+          }
+          $exe = Get-ChildItem -Recurse -Path build/windows -Filter "iinzhener*.exe" -ErrorAction SilentlyContinue | Select-Object -First 1
+          if (-not $exe) { $exe = Get-ChildItem -Recurse -Path build/windows -Filter "*.exe" -ErrorAction SilentlyContinue | Select-Object -First 1 }
+          if (-not $exe) {
+            $listing = (Get-ChildItem -Recurse build -ErrorAction SilentlyContinue | Select-Object -First 80 | ForEach-Object { $_.FullName }) -join "`n"
+            Fail "EXE не найден. Содержимое build/:`n$listing"
+          }
+          $dir = $exe.DirectoryName
+          Write-Output "::notice::EXE=$($exe.FullName)"
+          # $dir\data — собственный каталог Flutter (icudtl.dat, flutter_assets),
+          # он уже существует: копируем файлы БД внутрь, а не саму папку.
+          try {
+            New-Item -ItemType Directory -Force -Path "$dir\data" | Out-Null
+            Copy-Item -Force -Path "data\normai.db*" -Destination "$dir\data\" -ErrorAction Stop
+          } catch {
+            Fail "Копирование normai.db не удалось: $($_.Exception.Message)"
+          }
+          if (-not (Test-Path "$dir\data\normai.db")) {
+            $d = (Get-ChildItem data -ErrorAction SilentlyContinue | ForEach-Object { $_.Name }) -join ", "
+            Fail "normai.db не скопирован в $dir\data (data содержит: $d)"
+          }
+          $ver = "${{ github.event_name == 'workflow_dispatch' && inputs.tag || github.ref_name }}"
+          $zip = "iinzhener-$ver-windows-x64.zip"
+          $zipErr = ""
+          try {
+            Compress-Archive -Path "$dir\*" -DestinationPath $zip -Force -ErrorAction Stop
+          } catch {
+            $zipErr = "Compress-Archive: $($_.Exception.Message)"
+            try {
+              tar -a -cf $zip -C $dir .
+              $zipErr = ""
+            } catch {
+              $zipErr += " | tar: $($_.Exception.Message)"
+            }
+          }
+          if ($zipErr -and -not (Test-Path $zip)) { Fail "Архив не создан. $zipErr" }
+          if (-not (Test-Path $zip)) { Fail "Архив пуст. $zipErr" }
+          Write-Output "::notice::ZIP=$((Get-Item $zip).Length) bytes"
+          # отдельный ассет: свежая БД для обновления «по кнопке» без замены программы
+          Copy-Item -Force -Path "data\normai.db" -Destination ".\normai.db" -ErrorAction Stop
+          Write-Output "::notice::DB asset=$((Get-Item normai.db).Length) bytes"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: windows-build
+          path: |
+            iinzhener-*.zip
+            normai.db
+
+  build-android:
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "17"
+      - name: Установка зависимостей
+        run: pip install -r requirements.txt
+      - name: Клонирование корпуса
+        run: |
+          git clone --depth 1 https://github.com/ivan-in-sky/norm-md-db data/corpus/norm-md-db \
+            || { echo "::error::git clone norm-md-db failed"; exit 1; }
+      - name: Инициализация БД
+        run: |
+          out=$(python -m normai.cli init 2>&1) \
+            || { echo "::error::normai init failed:%0A${out//$'\n'/%0A}"; exit 1; }
+          echo "$out"
+      - name: Импорт корпуса
+        run: |
+          out=$(python -m normai.cli import-md data/corpus/norm-md-db/data 2>&1) \
+            || { echo "::error::import-md failed:%0A${out//$'\n'/%0A}"; exit 1; }
+          echo "$out"
+      - name: Импорт пакета tepl_seti
+        run: |
+          out=$(python -m normai.cli pack-import tepl_seti 2>&1) \
+            || { echo "::error::pack-import failed:%0A${out//$'\n'/%0A}"; exit 1; }
+          echo "$out"
+      - name: Удаление сырого корпуса
+        run: rm -rf data/corpus
+      - name: Сборка APK
+        run: flet build apk . --yes
+      - name: Упаковка APK
+        run: |
+          ver="${{ github.event_name == 'workflow_dispatch' && inputs.tag || github.ref_name }}"
+          mkdir -p out
+          # Ровно один канонический apk из выходного каталога flet (build/apk):
+          # гредle-оригинал и переименованная копия идентичны, дубль не нужен.
+          f=$(find build/apk -name "*.apk" -not -name "*unsigned*" 2>/dev/null | head -1)
+          if [ -z "$f" ]; then echo "APK не найден в build/apk"; exit 1; fi
+          cp "$f" "out/iinzhener-$ver.apk"
+          # Проверка: normai.db должен лежать внутри payload (app.zip в APK)
+          for apk in out/*.apk; do
+            if unzip -l "$apk" | grep -q "normai.db"; then
+              echo "OK: normai.db найден напрямую в $apk"
+              continue
+            fi
+            appzip=$(unzip -l "$apk" | awk '{print $4}' | grep -E '(^|/)app\.zip$' | head -1)
+            if [ -n "$appzip" ] && unzip -p "$apk" "$appzip" > /tmp/app-payload.zip 2>/dev/null \
+               && unzip -l /tmp/app-payload.zip | grep -q "normai.db"; then
+              echo "OK: normai.db внутри $appzip"
+            else
+              echo "ПРЕДУПРЕЖДЕНИЕ: normai.db не виден в $apk (проверить вручную)"
+              unzip -l "$apk" | head -30
+            fi
+          done
+          ls -la out/
+      - uses: actions/upload-artifact@v4
+        with:
+          name: android-build
+          path: out/*.apk
+
+  release:
+    needs: [test, build-windows, build-android]
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          path: dist
+          merge-multiple: true
+      - name: Прикрепление файлов к релизу
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          TAG="${{ github.event_name == 'workflow_dispatch' && inputs.tag || github.ref_name }}"
+          echo "Файлы для релиза $TAG:"
+          ls -la dist/
+          gh release view "$TAG" >/dev/null 2>&1 || \
+            gh release create "$TAG" --title "ИИ инженер $TAG" --notes-file README.md
+          gh release upload "$TAG" dist/* README.md assets/icon.png --clobber
+          echo "Готово, ассеты релиза:"
+          gh release view "$TAG" --json assets --jq '.assets[].name'
