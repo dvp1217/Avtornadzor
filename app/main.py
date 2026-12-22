@@ -230,6 +230,15 @@ class App:
         )
         self.stats_line = ft.Text("", size=12, color=ft.Colors.GREY_600)
         self.answer_card = ft.Container(visible=False)
+        self.stop_btn = ft.Button(
+            content="Стоп",
+            icon=ft.Icons.STOP_CIRCLE,
+            visible=False,
+            on_click=self.on_stop_answer,
+        )
+        self._llm_client = None
+        self._ai_task = None
+        self._user_stopped = False
         self.update_banner = ft.Container(visible=False)
         self.topic_buttons: dict = {}
 
@@ -351,6 +360,7 @@ class App:
                             controls_row,
                             topics_row,
                             self.progress,
+                            self.stop_btn,
                             self.update_banner,
                             self.banner,
                             self.answer_card,
@@ -564,36 +574,64 @@ class App:
             return
         # ---- 2) ответ ИИ (если включён): карточки уже видны, ждём отдельно ----
         if bool(self.ai_switch.value):
+            from normai.llm.client import LlmClient
+
+            self._user_stopped = False
+            client = LlmClient()
+            self._llm_client = client
+            # потолок ожидания — чуть больше суммарных лимитов всех попыток
+            s = config.load_settings()
             try:
-                self.stats_line.value = "Ищу ответ ИИ…"
-                self.page.update()
-                llm = await asyncio.wait_for(
-                    asyncio.to_thread(
-                        lambda: rag_ask(self.conn, query, 12, True, topic=topic)
-                    ),
-                    timeout=180,
+                total = float(s.get("llm_timeout_sec") or 120)
+                attempts = max(1, min(4, int(s.get("llm_attempts") or 2)))
+            except (TypeError, ValueError):
+                total, attempts = 120.0, 2
+            outer = attempts * total + 30
+            self.stop_btn.visible = True
+            self.stats_line.value = "Готовлю ответ ИИ…"
+            self.page.update()
+            task = asyncio.ensure_future(
+                asyncio.to_thread(
+                    lambda: rag_ask(
+                        self.conn, query, 12, True, topic=topic, client=client
+                    )
                 )
+            )
+            self._ai_task = task
+            task.add_done_callback(self._ai_task_done)
+            try:
+                llm = await asyncio.wait_for(asyncio.shield(task), timeout=outer)
             except asyncio.TimeoutError:
-                _log_error("on_search/llm", TimeoutError("LLM timeout 180s"))
+                client.cancel()
+                _log_error("on_search/llm", TimeoutError(f"LLM timeout {outer:.0f}s"))
                 llm = result
                 llm.error = (
-                    "ИИ не ответил за 3 минуты — показан результат поиска "
+                    f"ИИ не ответил за {outer:.0f} с — показан результат поиска "
                     "без ответа ИИ"
                 )
             except asyncio.CancelledError:
-                # Задача обработчика отменена (закрытие сессии и т.п.):
-                # карточки уже на экране — фиксируем в лог и выходим.
-                _log_error("on_search/llm", asyncio.CancelledError())
+                client.cancel()
                 llm = result
-                llm.error = "поиск прерван — показан результат без ответа ИИ"
+                if self._user_stopped:
+                    llm.aborted = True
+                    llm.error = "ИИ-ответ остановлен — показаны найденные пункты"
+                else:
+                    # Задача обработчика отменена (закрытие сессии и т.п.):
+                    # карточки уже на экране — фиксируем в лог и выходим.
+                    _log_error("on_search/llm", asyncio.CancelledError())
+                    llm.error = "поиск прерван — показан результат без ответа ИИ"
             except Exception as exc:  # noqa: BLE001
                 _log_error("on_search/llm", exc)
                 llm = result
                 llm.error = f"ИИ недоступен: {exc}"
+            finally:
+                self.stop_btn.visible = False
+                self._ai_task = None
             _log_note(
                 "search/llm",
                 f"answer={bool(getattr(llm, 'answer', None))} "
-                f"error={bool(getattr(llm, 'error', None))}",
+                f"error={bool(getattr(llm, 'error', None))} "
+                f"mode={getattr(llm, 'mode', '?')}",
             )
             try:
                 self.render_answer(llm)
@@ -629,18 +667,96 @@ class App:
         )
         self.page.update()
 
+    def _show_answer_soft(self, text: str, title: str = "ИИ не ответил") -> None:
+        """Мягкая карточка-деградация: ИИ не ответил/остановлен — это не ошибка."""
+        self.answer_card.visible = True
+        self.answer_card.bgcolor = ft.Colors.AMBER_50
+        self.answer_card.border_radius = 10
+        self.answer_card.padding = 14
+        self.answer_card.content = ft.Column(
+            [
+                ft.Row(
+                    [
+                        ft.Icon(
+                            ft.Icons.WARNING_AMBER_ROUNDED,
+                            color=ft.Colors.AMBER_800,
+                        ),
+                        ft.Text(
+                            title,
+                            weight=ft.FontWeight.BOLD,
+                            color=ft.Colors.AMBER_900,
+                        ),
+                    ],
+                    vertical_alignment=ft.CrossAxisAlignment.CENTER,
+                ),
+                ft.Text(text, size=13, color=ft.Colors.BROWN_900),
+                ft.Row([self._retry_button()], spacing=8),
+            ],
+            spacing=10,
+        )
+        self.page.update()
+
+    def _retry_button(self) -> ft.Button:
+        return ft.Button(
+            content="Повторить",
+            icon=ft.Icons.REFRESH,
+            on_click=self.on_retry_ai,
+        )
+
+    def _ai_task_done(self, task) -> None:
+        """Поглощаем результат/ошибку фоновой задачи ИИ (без шума GC)."""
+        try:
+            if not task.cancelled():
+                task.exception()
+        except Exception:  # noqa: BLE001
+            pass
+
+    async def on_stop_answer(self, _e=None) -> None:
+        """«Стоп»: прерываем генерацию ответа ИИ; пункты поиска уже на экране."""
+        self._user_stopped = True
+        client = self._llm_client
+        if client is not None:
+            client.cancel()
+        task = self._ai_task
+        if task is not None and not task.done():
+            task.cancel()
+        self.stop_btn.visible = False
+        self.stats_line.value = "Останавливаю…"
+        try:
+            self.page.update()
+        except Exception:  # noqa: BLE001
+            pass
+
+    async def on_retry_ai(self, _e=None) -> None:
+        """«Повторить»: заново ищем и запрашиваем ответ ИИ по последнему запросу."""
+        query = getattr(self, "last_query", "") or ""
+        if not query:
+            return
+        self.search_field.value = query
+        await self.on_search()
+
     def render_answer(self, result) -> None:
+        if getattr(result, "aborted", False) and not result.answer:
+            self._show_answer_soft(
+                "Остановлено — ниже показаны найденные пункты без ответа ИИ.",
+                title="Остановлено",
+            )
+            return
         if not result.answer:
             if result.error:
                 # ИИ-ответ включён, но не пришёл — пункты найдены, покажем
                 # причину ПОСТОЯННО, а не снекбаром на 4 секунды.
-                self._show_answer_error(
-                    f"ИИ не ответил: {result.error} "
+                self._show_answer_soft(
+                    f"{result.error} "
                     "— ниже показаны найденные пункты без ответа ИИ."
                 )
             else:
                 self.answer_card.visible = False
                 self.page.update()
+            return
+        if getattr(result, "fallback", False):
+            # ИИ завис/недоступен: собраны найденные положения НТД без ИИ
+            self._show_answer_soft(result.answer)
             return
         chips = ft.Row(
             [
@@ -683,6 +799,9 @@ class App:
         if result.error:
             self.answer_card.content.controls.append(
                 ft.Text(f"⚠ {result.error}", size=12, color=ft.Colors.RED_700)
+            )
+            self.answer_card.content.controls.append(
+                ft.Row([self._retry_button()], spacing=8)
             )
         self.page.update()
 

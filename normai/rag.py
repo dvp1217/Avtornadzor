@@ -7,10 +7,11 @@
 from __future__ import annotations
 
 import sqlite3
+import time
 from dataclasses import dataclass, field
 from typing import Optional
 
-from .llm.client import LlmClient, LlmError
+from .llm.client import LlmAborted, LlmClient, LlmError
 from .search.hybrid import search as hybrid_search
 from .search.tokenizer import make_snippet
 
@@ -37,14 +38,44 @@ class RagResult:
     answer: Optional[str] = None
     llm_used: bool = False
     error: Optional[str] = None
+    # ответ собран из найденных пунктов без пояснений ИИ (ИИ завис/недоступен)
+    fallback: bool = False
+    # пользователь нажал «Стоп»
+    aborted: bool = False
 
     @property
     def mode(self) -> str:
         if self.answer and self.llm_used:
             return "llm"
+        if self.answer and self.fallback:
+            return "fallback"
         if self.answer:
             return "no_llm"
         return "search" if self.hits else "empty"
+
+
+def build_fallback_answer(hits, reason: str) -> str:
+    """Ответ «без ИИ»: найденные положения НТД. Используется, когда ИИ завис
+    или недоступен, — чтобы пользователь получил пункты, а не тишину."""
+    if not hits:
+        return (
+            f"**{reason}**\n\nВ базе НТД ничего не нашлось по этому вопросу. "
+            "Попробуйте переформулировать (обозначение документа, оборудование, "
+            "параметр)."
+        )
+    parts = []
+    for h in hits[:4]:
+        loc = f"п. {h.path}" + (f" — {h.heading}" if getattr(h, "heading", None) else "")
+        text = getattr(h, "text", "") or ""
+        if len(text) > 650:
+            text = text[:650].rstrip() + "…"
+        parts.append(f"**{h.doc_code}** — {loc}\n{text}")
+    return (
+        f"**{reason}** Ниже — найденные положения НТД по вашему вопросу "
+        "(без пояснений ИИ):\n\n"
+        + "\n\n".join(parts)
+        + "\n\n_Сверяйте формулировки с действующей редакцией документа._"
+    )
 
 
 def _context_block(hits) -> str:
@@ -91,13 +122,54 @@ def ask(
             ),
         },
     ]
+
+    # Анти-зависание: несколько попыток, частичный ответ не выбрасываем,
+    # полный отказ ИИ → найденные пункты без пояснений (fallback), а не тишина.
+    from . import config as _config
+
     try:
-        result.answer = client.chat(messages)
-        result.llm_used = True
-    except LlmError as exc:
-        result.error = str(exc)
-    except Exception as exc:  # noqa: BLE001 — пункты уже найдены: не теряем их
-        result.error = f"ИИ недоступен: {type(exc).__name__}: {exc}"
+        attempts = int(_config.load_settings().get("llm_attempts") or 2)
+    except (TypeError, ValueError):
+        attempts = 2
+    attempts = max(1, min(4, attempts))
+
+    last_error = ""
+    for i in range(attempts):
+        if client.is_cancelled():
+            result.aborted = True
+            result.error = "ИИ-ответ остановлен пользователем"
+            break
+        try:
+            result.answer = client.chat(messages)
+            result.llm_used = True
+            return result
+        except LlmAborted as exc:
+            result.aborted = True
+            result.error = str(exc)
+            break
+        except LlmError as exc:
+            partial = (getattr(exc, "partial", "") or "").strip()
+            if len(partial) > 250:
+                # уже есть содержательная часть ответа — не выбрасываем её
+                result.answer = (
+                    partial
+                    + "\n\n_⚠ Ответ оборван из-за сбоя связи с ИИ. "
+                    "Нажмите «Повторить», чтобы получить полный ответ._"
+                )
+                result.llm_used = True
+                result.error = "ответ оборван"
+                return result
+            last_error = str(exc)
+            if i < attempts - 1:
+                time.sleep(0.4 if i == 0 else 1.2)
+        except Exception as exc:  # noqa: BLE001 — пункты уже найдены: не теряем их
+            last_error = f"ИИ недоступен: {type(exc).__name__}: {exc}"
+            break
+
+    if not result.answer and not result.aborted:
+        result.error = last_error or "ИИ не ответил"
+        result.answer = build_fallback_answer(hits, "ИИ сейчас не отвечает.")
+        result.fallback = True
     return result
 
 

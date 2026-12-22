@@ -74,6 +74,46 @@ def test_answer_render(app):
     assert application.answer_card.visible
 
 
+def test_answer_render_fallback(app):
+    """ИИ завис → мягкая карточка с фолбэк-ответом и кнопкой «Повторить»."""
+    application, page = app
+    result = RagResult(
+        query="тест",
+        hits=[],
+        answer="**ИИ сейчас не отвечает.** Ниже — найденные положения НТД.",
+        fallback=True,
+    )
+    application.render_answer(result)
+    assert application.answer_card.visible
+    assert application.answer_card.content is not None
+
+
+def test_answer_render_stopped(app):
+    """Кнопка «Стоп» → карточка «Остановлено», а не зависшая генерация."""
+    application, page = app
+    result = RagResult(query="тест", hits=[], aborted=True, error="остановлен")
+    application.render_answer(result)
+    assert application.answer_card.visible
+
+
+def test_stop_button_handler(app):
+    application, page = app
+
+    class _Stub:
+        cancelled = False
+
+        def cancel(self):
+            self.cancelled = True
+
+    stub = _Stub()
+    application._llm_client = stub
+    import asyncio
+
+    asyncio.run(application.on_stop_answer())
+    assert stub.cancelled
+    assert application._user_stopped
+
+
 def test_settings_dialog(app):
     application, page = app
     application.on_settings(None)
