@@ -254,3 +254,56 @@ def test_plain_split_clauses_trailing_dot():
     clauses2 = split_clauses(text2)
     assert [c["path"] for c in clauses2] == ["5.1", "5.2"]
     assert clauses2[0]["text"].startswith("Высота ограждения")
+
+
+def test_markdown_trailing_dot_clauses():
+    """Номер вида «1.1.» с точкой — тоже начало пункта (как в ГОСТ)."""
+    from normai.ingest.markdown_doc import parse_body
+
+    body = (
+        "## 1. Общие положения\n\n"
+        "1.1. Первое требование.\n\n"
+        "1.2. Второе требование.\n\n"
+        "**1.3.** Третье требование.\n"
+    )
+    clauses = parse_body(body)
+    assert [c["path"] for c in clauses] == ["1.1", "1.2", "1.3"]
+    assert clauses[0]["heading"] == "1 Общие положения"
+    assert clauses[0]["text"].startswith("Первое")
+    assert clauses[2]["text"].startswith("Третье")
+
+
+def test_energo_pack_registry():
+    """Пакет «Энергетика» — проверенные обозначения, статусы и ссылки."""
+    from normai.packs import PACKS
+
+    energo = PACKS["energo"]
+    codes = [d["code"] for d in energo["docs"]]
+    assert "СП 76.13330.2016" in codes
+    assert "СП 90.13330.2012" in codes
+    assert "ГОСТ 12.1.030-81" in codes
+    assert "РД 34.21.122-87" in codes
+    # СП 368 — «Здания жилые. Капитальный ремонт», к энергетике не относится
+    assert "СП 368.1325800.2017" not in codes
+    assert len(codes) == len(set(codes))
+    sp256 = next(d for d in energo["docs"] if d["code"] == "СП 256.1325800.2016")
+    assert "жилых и общественных зданий" in sp256["title"]
+    for pack in PACKS.values():
+        for d in pack["docs"]:
+            assert d.get("status") in ("active", "cancelled", "unknown")
+            url = d.get("url") or ""
+            assert url == "" or url.startswith(("https://", "http://")), url
+
+
+def test_energo_corpus_gost_12_1_030(tmp_path):
+    """Корпус energo: ГОСТ 12.1.030-81 разбирается на пункты."""
+    from pathlib import Path
+
+    from normai.db import connect
+    from normai.ingest.markdown_doc import import_markdown_file
+
+    md = Path(__file__).resolve().parent.parent / "corpus" / "energo" / "gost_12_1_030_81.md"
+    conn = connect(tmp_path / "t.db")
+    res = import_markdown_file(conn, md, source="pack:energo")
+    assert res["code"] == "ГОСТ 12.1.030-81"
+    assert res["clauses"] >= 25

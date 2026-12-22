@@ -78,15 +78,20 @@ jobs:
             exit 1
           fi
           echo "$out"
-      - name: Импорт пакета tepl_seti
+      - name: Импорт пакетов (tepl_seti, energo, pozh, stroit) с дозагрузкой текстов
         shell: bash
+        # --fill дотягивает недостающие тексты с meganorm.ru / docs.cntd.ru.
+        # Один документ может не загрузиться (сайт недоступен) — это не ломает
+        # сборку: запись остаётся без текста, её можно дозагрузить позже.
         run: |
-          if ! out=$(python -m normai.cli pack-import tepl_seti 2>&1); then
-            err=$(printf '%s\n' "$out" | tr -d '\r' | tail -40)
-            echo "::error::pack-import failed:%0A${err//$'\n'/%0A}"
-            exit 1
-          fi
-          echo "$out"
+          for p in tepl_seti energo pozh stroit; do
+            if ! out=$(python -m normai.cli pack-import "$p" --fill 2>&1); then
+              err=$(printf '%s\n' "$out" | tr -d '\r' | tail -40)
+              echo "::error::pack-import $p failed:%0A${err//$'\n'/%0A}"
+              exit 1
+            fi
+            echo "$out"
+          done
       - name: Удаление сырого корпуса
         shell: bash
         run: rm -rf data/corpus
