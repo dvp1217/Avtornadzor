@@ -155,6 +155,7 @@ def test_check_app_version_parses_release(monkeypatch):
 
     class FakeResp:
         status_code = 200
+        headers = {}
 
         def json(self):
             return payload

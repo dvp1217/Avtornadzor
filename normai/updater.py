@@ -8,7 +8,10 @@
 
 from __future__ import annotations
 
+import json
+import os
 import re
+import sys
 import time
 from typing import Callable, Optional
 
@@ -17,6 +20,10 @@ import httpx
 from . import __version__, config
 
 Progress = Optional[Callable[[str], None]]
+
+
+class UpdaterError(RuntimeError):
+    """Ошибка обновления с понятным текстом для пользователя."""
 
 
 def _version_tuple(v: str) -> tuple[int, ...]:
@@ -35,6 +42,243 @@ def _is_sqlite(path) -> bool:
         return False
 
 
+# --------------------------------------------------------------- GitHub API
+def _github_client(timeout: float, transport=None):
+    """HTTP-клиент для GitHub API и загрузки ассетов.
+
+    «Алгоритмы GitHub»: API требует User-Agent (без него 403); ассеты отдаются
+    редиректом на objects.githubusercontent.com — нужны follow_redirects.
+    """
+    import ssl
+
+    headers = {
+        "Accept": "application/vnd.github+json",
+        "X-GitHub-Api-Version": "2022-11-28",
+        "User-Agent": "iinzhener-updater",
+    }
+    try:
+        ssl_ctx = ssl.create_default_context()
+    except Exception:  # noqa: BLE001
+        ssl_ctx = True
+    return httpx.Client(
+        timeout=timeout,
+        headers=headers,
+        follow_redirects=True,
+        verify=ssl_ctx,
+        transport=transport,
+    )
+
+
+def _cache_path():
+    from pathlib import Path
+
+    return Path(config.DATA_DIR) / "github_latest_cache.json"
+
+
+def _fetch_latest_release(repo: Optional[str] = None, timeout: float = 10.0, transport=None) -> dict:
+    """Последний релиз из GitHub API с учётом его правил:
+
+    * ETag-кэш: повторный вызов получает 304 и НЕ тратит лимит запросов;
+    * лимит без токена — 60 запросов/час: при исчерпании — внятное сообщение;
+    * обрыв сети → устаревший кэш, а не ошибка на экране.
+    """
+    repo = repo or config.load_settings().get("update_repo") or "dvp1217/Avtornadzor"
+    cache_p = _cache_path()
+    cache: dict = {}
+    if cache_p.is_file():
+        try:
+            cache = json.loads(cache_p.read_text("utf-8"))
+        except (ValueError, OSError):
+            cache = {}
+    headers = {}
+    if cache.get("etag"):
+        headers["If-None-Match"] = cache["etag"]
+    try:
+        with _github_client(timeout, transport) as client:
+            resp = client.get(
+                f"https://api.github.com/repos/{repo}/releases/latest",
+                headers=headers,
+            )
+    except httpx.HTTPError as exc:
+        if cache.get("data"):
+            return cache["data"]  # stale-кэш: устаревшее лучше тишины
+        raise UpdaterError(f"нет связи с GitHub: {exc}") from exc
+    if resp.status_code == 304 and cache.get("data"):
+        return cache["data"]
+    if resp.status_code == 200:
+        data = resp.json()
+        try:
+            cache_p.write_text(
+                json.dumps({"etag": resp.headers.get("etag"), "data": data}),
+                "utf-8",
+            )
+        except OSError:
+            pass
+        return data
+    if resp.status_code in (403, 429):
+        if resp.headers.get("x-ratelimit-remaining") == "0":
+            reset = resp.headers.get("x-ratelimit-reset") or ""
+            when = ""
+            if reset.isdigit():
+                from datetime import datetime as _dt
+
+                when = _dt.fromtimestamp(int(reset)).strftime("%H:%M")
+            raise UpdaterError(
+                "лимит запросов GitHub исчерпан (60 в час без токена) — "
+                + (f"повторите после {when}" if when else "повторите позже")
+            )
+        raise UpdaterError(f"GitHub API: HTTP {resp.status_code}")
+    if cache.get("data"):
+        return cache["data"]
+    raise UpdaterError(f"GitHub API: HTTP {resp.status_code}")
+
+
+def select_app_asset(assets: list, platform: Optional[str] = None) -> Optional[dict]:
+    """Ассет обновления программы под ОС: Windows-архив или Android-APK."""
+    platform = platform or sys.platform
+    items = [a for a in (assets or []) if a.get("name")]
+    if platform == "win32":
+        want = [a for a in items if a["name"].endswith("windows-x64.zip")]
+    else:
+        want = [
+            a
+            for a in items
+            if a["name"].endswith(".apk") and "unsigned" not in a["name"]
+        ]
+    preferred = [a for a in want if a["name"].startswith("iinzhener-")]
+    pool = preferred or want
+    return pool[0] if pool else None
+
+
+def download_app_update(
+    url: str,
+    size: Optional[int] = None,
+    dest_dir=None,
+    timeout: float = 600.0,
+    progress: Progress = None,
+    transport=None,
+):
+    """Скачивает ассет обновления (zip/apk) в data/updates, сверяет размер."""
+    from pathlib import Path
+
+    dest_dir = Path(dest_dir or (config.DATA_DIR / "updates"))
+    dest_dir.mkdir(parents=True, exist_ok=True)
+    name = url.rstrip("/").split("/")[-1] or "update.bin"
+    dest = dest_dir / name
+    tmp = dest.with_name(dest.name + ".part")
+    got = 0
+    last_mb = -1
+    with _github_client(timeout, transport) as client:
+        with client.stream("GET", url) as resp:
+            resp.raise_for_status()
+            with tmp.open("wb") as f:
+                for chunk in resp.iter_bytes():
+                    f.write(chunk)
+                    got += len(chunk)
+                    if progress:
+                        mb = got // (1024 * 1024)
+                        if mb != last_mb:
+                            last_mb = mb
+                            total = f" из {size // (1024 * 1024)} МБ" if size else ""
+                            progress(f"Скачано {mb} МБ{total}")
+    if size and got != size:
+        tmp.unlink(missing_ok=True)
+        raise UpdaterError(f"файл скачан не полностью ({got} из {size} байт)")
+    tmp.replace(dest)
+    return dest
+
+
+# ---------------------------------------------------- установка (Windows)
+def _safe_extract(zip_path, dest) -> None:
+    """Распаковка архива с нормализацией разделителей и защитой от zip-slip."""
+    import shutil
+    import zipfile
+    from pathlib import Path
+
+    dest = Path(dest)
+    with zipfile.ZipFile(zip_path) as zf:
+        for info in zf.infolist():
+            name = info.filename.replace("\\", "/")
+            parts = [p for p in name.split("/") if p not in ("", ".")]
+            if not parts or ".." in parts:
+                continue
+            target = dest.joinpath(*parts)
+            if info.is_dir():
+                target.mkdir(parents=True, exist_ok=True)
+                continue
+            target.parent.mkdir(parents=True, exist_ok=True)
+            with zf.open(info) as src, target.open("wb") as out:
+                shutil.copyfileobj(src, out)
+
+
+def write_update_script(pid: int, app_dir, staging_dir, exe_name: str) -> str:
+    """CMD-скрипт замены: дождаться выхода программы, скопировать, запустить."""
+    return (
+        "\r\n".join(
+            [
+                "@echo off",
+                "chcp 65001 >nul",
+                "setlocal",
+                f'set "PID={int(pid)}"',
+                f'set "APP={app_dir}"',
+                f'set "STG={staging_dir}"',
+                f'set "EXE={exe_name}"',
+                ":wait",
+                'tasklist /FI "PID eq %PID%" /NH 2>nul | findstr /c:"%PID%" >nul',
+                "if not errorlevel 1 (",
+                "  timeout /t 1 /nobreak >nul",
+                "  goto :wait",
+                ")",
+                'xcopy /s /e /y /q "%STG%\\*" "%APP%\\" >nul',
+                'start "" "%APP%\\%EXE%"',
+                'rd /s /q "%STG%"',
+                'del "%~f0"',
+            ]
+        )
+        + "\r\n"
+    )
+
+
+def prepare_windows_update(zip_path, app_dir=None, pid: Optional[int] = None):
+    """Распаковывает архив обновления и готовит скрипт замены с перезапуском.
+
+    База (data/normai.db), настройки и журнал пользователя не перезаписываются:
+    база обновляется кнопкой «Обновить базу», настройки остаются своими.
+    """
+    from pathlib import Path
+
+    if app_dir is None:
+        if getattr(sys, "frozen", False):
+            app_dir = Path(sys.executable).parent
+        else:
+            raise UpdaterError(
+                "автообновление доступно в собранной программе (iinzhener.exe)"
+            )
+    app_dir = Path(app_dir)
+    zip_path = Path(zip_path)
+    staging = zip_path.parent / "staging"
+    if staging.exists():
+        import shutil
+
+        shutil.rmtree(staging, ignore_errors=True)
+    _safe_extract(zip_path, staging)
+    exes = [p for p in staging.iterdir() if p.is_file() and p.suffix.lower() == ".exe"]
+    if not exes:
+        raise UpdaterError("в архиве обновления не найден exe-файл")
+    for name in ("normai.db", "normai.db-wal", "normai.db-shm", "settings.json"):
+        for p in staging.rglob(name):
+            try:
+                p.unlink()
+            except OSError:
+                pass
+    cmd_path = zip_path.parent / "_update.cmd"
+    cmd_path.write_text(
+        write_update_script(pid or os.getpid(), app_dir, staging, exes[0].name),
+        "utf-8",
+    )
+    return cmd_path
+
+
 def check_db_update(
     repo: Optional[str] = None, timeout: float = 10.0, db_path=None
 ) -> dict:
@@ -43,7 +287,7 @@ def check_db_update(
     Сравнивает дату ассета с mtime локального файла. Нет локальной базы
     или нет ассета — тихий отказ (обновление приходит с полным пакетом).
     """
-    from datetime import datetime, timezone
+    from datetime import datetime, timedelta, timezone
 
     from pathlib import Path
 
@@ -61,39 +305,25 @@ def check_db_update(
     if not db_path.is_file():
         return result
     local_mtime = datetime.fromtimestamp(db_path.stat().st_mtime, tz=timezone.utc)
-    headers = {"Accept": "application/vnd.github+json", "User-Agent": "iinzhener"}
-    import ssl
-
     try:
-        ssl_ctx = ssl.create_default_context()
-    except Exception:  # noqa: BLE001
-        ssl_ctx = True
+        data = _fetch_latest_release(repo, timeout)
+    except UpdaterError as exc:
+        result["error"] = str(exc)
+        return result
     try:
-        with httpx.Client(
-            timeout=timeout, headers=headers, follow_redirects=True, verify=ssl_ctx
-        ) as client:
-            resp = client.get(f"https://api.github.com/repos/{repo}/releases/latest")
-            if resp.status_code != 200:
-                result["error"] = f"HTTP {resp.status_code}"
-                return result
-            data = resp.json()
-            asset = next(
-                (a for a in data.get("assets", []) if a.get("name") == "normai.db"),
-                None,
-            )
-            if not asset or not asset.get("updated_at"):
-                return result
-            updated = datetime.fromisoformat(
-                asset["updated_at"].replace("Z", "+00:00")
-            )
-            # запас 60 секунд — чтобы не гоняться за часами сборки
-            if updated > local_mtime.replace(tzinfo=timezone.utc) + __import__(
-                "datetime"
-            ).timedelta(seconds=60):
-                result["update_available"] = True
-                result["url"] = asset.get("browser_download_url")
-                result["updated_at"] = asset["updated_at"]
-    except (httpx.HTTPError, ValueError) as exc:
+        asset = next(
+            (a for a in data.get("assets", []) if a.get("name") == "normai.db"),
+            None,
+        )
+        if not asset or not asset.get("updated_at"):
+            return result
+        updated = datetime.fromisoformat(asset["updated_at"].replace("Z", "+00:00"))
+        # запас 60 секунд — чтобы не гоняться за часами сборки
+        if updated > local_mtime.replace(tzinfo=timezone.utc) + timedelta(seconds=60):
+            result["update_available"] = True
+            result["url"] = asset.get("browser_download_url")
+            result["updated_at"] = asset["updated_at"]
+    except ValueError as exc:
         result["error"] = str(exc)
     return result
 
@@ -127,9 +357,11 @@ def download_db_update(url: str, db_path=None, timeout: float = 120.0):
 def check_app_version(
     repo: Optional[str] = None, timeout: float = 10.0
 ) -> dict:
-    """Проверяет последнюю версию на GitHub.
+    """Проверяет последнюю версию приложения на GitHub.
 
-    Возвращает {current, latest, url, update_available, error}.
+    Возвращает {current, latest, url, update_available, error,
+    asset_name, asset_url, asset_size}: ассет обновления подобран под текущую
+    ОС (Windows-архив или Android-APK) и готов к скачиванию.
     """
     repo = repo or config.load_settings().get("update_repo") or "dvp1217/Avtornadzor"
     result = {
@@ -138,45 +370,46 @@ def check_app_version(
         "url": f"https://github.com/{repo}/releases",
         "update_available": False,
         "error": None,
+        "asset_name": None,
+        "asset_url": None,
+        "asset_size": None,
     }
     if config.load_settings().get("offline_mode"):
         result["error"] = "оффлайн-режим"
         return result
-    headers = {"Accept": "application/vnd.github+json", "User-Agent": "iinzhener"}
-    import ssl
-
-    # системное хранилище сертификатов (работает за корпоративными прокси)
+    latest = None
+    url = result["url"]
+    assets: list = []
     try:
-        ssl_ctx = ssl.create_default_context()
-    except Exception:  # noqa: BLE001
-        ssl_ctx = True
-    try:
-        with httpx.Client(
-            timeout=timeout, headers=headers, follow_redirects=True, verify=ssl_ctx
-        ) as client:
-            latest = None
-            url = result["url"]
-            resp = client.get(f"https://api.github.com/repos/{repo}/releases/latest")
-            if resp.status_code == 200:
-                data = resp.json()
-                latest = data.get("tag_name") or data.get("name")
-                url = data.get("html_url") or url
-            else:
-                # релизов нет — смотрим теги
+        data = _fetch_latest_release(repo, timeout)
+        latest = data.get("tag_name") or data.get("name")
+        url = data.get("html_url") or url
+        assets = data.get("assets", []) or []
+    except UpdaterError as exc:
+        # релизов нет или лимит — смотрим теги (меньше точности, но не тишина)
+        try:
+            with _github_client(timeout) as client:
                 resp = client.get(f"https://api.github.com/repos/{repo}/tags")
                 if resp.status_code == 200:
                     tags = resp.json()
                     if tags:
                         latest = tags[0].get("name")
                         url = f"https://github.com/{repo}/releases/tag/{latest}"
-        if latest:
-            result["latest"] = latest.lstrip("vV")
-            result["url"] = url
-            result["update_available"] = _version_tuple(result["latest"]) > _version_tuple(
-                __version__
-            )
-    except httpx.HTTPError as exc:
-        result["error"] = str(exc)
+        except (httpx.HTTPError, ValueError):
+            pass
+        if not latest:
+            result["error"] = str(exc)
+    if latest:
+        result["latest"] = latest.lstrip("vV")
+        result["url"] = url
+        result["update_available"] = _version_tuple(result["latest"]) > _version_tuple(
+            __version__
+        )
+        asset = select_app_asset(assets)
+        if asset:
+            result["asset_name"] = asset.get("name")
+            result["asset_url"] = asset.get("browser_download_url")
+            result["asset_size"] = asset.get("size")
     return result
 
 

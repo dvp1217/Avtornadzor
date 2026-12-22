@@ -114,6 +114,26 @@ def test_stop_button_handler(app):
     assert application._user_stopped
 
 
+def test_update_dialog_and_offline_install(app):
+    """Диалог новой версии рисуется; в оффлайне установка блокируется."""
+    application, page = app
+    v = {
+        "latest": "9.9.9",
+        "current": "1.0.10",
+        "url": "https://github.com/x/y/releases/tag/v9.9.9",
+        "asset_name": "iinzhener-v9.9.9-windows-x64.zip",
+        "update_available": True,
+    }
+    application._show_update_dialog(v)
+    assert page.show_dialog.called
+
+    application.offline_switch.value = True
+    import asyncio
+
+    asyncio.run(application.on_install_update())
+    assert application.progress.visible is False
+
+
 def test_settings_dialog(app):
     application, page = app
     application.on_settings(None)

@@ -990,6 +990,7 @@ class App:
 
         msg = None
         url = None
+        can_install = False
         try:
             v = check_app_version()
         except Exception:  # noqa: BLE001
@@ -997,6 +998,7 @@ class App:
         if v.get("update_available"):
             msg = f"Доступна новая версия {v['latest']} (установлена {v['current']})"
             url = v.get("url")
+            can_install = bool(v.get("asset_url"))
         else:
             # содержимое (БД) обновляется без замены программы — кнопкой ниже
             try:
@@ -1014,8 +1016,19 @@ class App:
             return
         try:
             row = self.update_banner.content
-            row.controls[1].value = msg
-            if len(row.controls) < 3:
+            row.controls = [
+                ft.Icon(ft.Icons.SYSTEM_UPDATE, color=ft.Colors.BLUE_800),
+                ft.Text(msg, size=13, color=ft.Colors.BLUE_900, expand=True),
+            ]
+            if can_install:
+                row.controls.append(
+                    ft.Button(
+                        content="Обновить",
+                        icon=ft.Icons.SYSTEM_UPDATE_ALT,
+                        on_click=self.on_install_update,
+                    )
+                )
+            if url:
                 row.controls.append(
                     ft.Button(
                         content="Открыть",
@@ -1024,9 +1037,81 @@ class App:
                         on_click=None,
                     )
                 )
-            elif url:
-                row.controls[2].url = url
             self.update_banner.visible = True
+            self.page.update()
+        except Exception:  # noqa: BLE001
+            pass
+
+    async def on_install_update(self, _e=None) -> None:
+        """Скачать и установить новую версию программы из релиза GitHub.
+
+        Windows: скачивается архив, программа закрывается, скрипт подменяет
+        файлы и перезапускает её. Android: скачивается APK, установку
+        подтверждает пользователь.
+        """
+        import sys
+
+        if self.offline_switch.value:
+            _snack(self.page, "Оффлайн-режим: обновление недоступно", ok=False)
+            return
+        self.progress.visible = True
+        self.stats_line.value = "Проверяю обновление…"
+        self.page.update()
+        try:
+            from normai.updater import (
+                check_app_version,
+                download_app_update,
+                prepare_windows_update,
+            )
+
+            v = await asyncio.to_thread(check_app_version)
+            if not v.get("update_available") or not v.get("asset_url"):
+                _snack(self.page, "Обновление не требуется или ассет недоступен", ok=False)
+                return
+            if sys.platform != "win32":
+                # Android: скачать APK и открыть его для установки
+                self.page.launch_url(v["asset_url"])
+                _snack(
+                    self.page,
+                    f"Скачивается {v.get('asset_name') or 'APK'} — откройте "
+                    "файл и подтвердите установку. Настройки сохранятся.",
+                    ok=True,
+                )
+                return
+            self.stats_line.value = "Скачиваю обновление…"
+            self.page.update()
+            zip_path = await asyncio.to_thread(
+                download_app_update,
+                v["asset_url"],
+                v.get("asset_size"),
+                None,
+                600.0,
+                lambda m: self._set_status(m),
+            )
+            self.stats_line.value = "Устанавливаю…"
+            self.page.update()
+            cmd = await asyncio.to_thread(prepare_windows_update, zip_path)
+            import subprocess
+
+            subprocess.Popen(["cmd", "/c", str(cmd)])
+            _snack(self.page, "Обновление устанавливается — программа перезапустится")
+            await asyncio.sleep(1.5)
+            self.stats_line.value = ""
+            os._exit(0)  # noqa: PLW1509 — скрипт обновления ждёт завершения
+        except Exception as exc:  # noqa: BLE001
+            _log_error("on_install_update", exc)
+            _snack(self.page, f"Обновление не удалось: {exc}", ok=False)
+        finally:
+            self.progress.visible = False
+            try:
+                self.page.update()
+            except Exception:  # noqa: BLE001
+                pass
+
+    def _set_status(self, text: str) -> None:
+        """Строка состояния из фонового потока (скачивание обновления)."""
+        try:
+            self.stats_line.value = text
             self.page.update()
         except Exception:  # noqa: BLE001
             pass
@@ -1205,11 +1290,8 @@ class App:
             if v["error"]:
                 _snack(self.page, f"Проверка недоступна: {v['error']}", ok=False)
             elif v["update_available"]:
-                _snack(
-                    self.page,
-                    f"Доступна новая версия {v['latest']}: {v['url']}",
-                )
                 self._version_check_bg()
+                self._show_update_dialog(v)
             else:
                 _snack(self.page, f"Версия {v['current']} — последняя.")
         except Exception as exc:  # noqa: BLE001
@@ -1217,6 +1299,45 @@ class App:
         finally:
             self.progress.visible = False
             self.page.update()
+
+    def _show_update_dialog(self, v: dict) -> None:
+        """Диалог новой версии: обновить сейчас, открыть страницу или позже."""
+        what = (
+            f"Будет скачан файл {v['asset_name']}."
+            if v.get("asset_name")
+            else ""
+        )
+        dlg = ft.AlertDialog(
+            title=ft.Text(f"Доступна версия {v['latest']}"),
+            content=ft.Text(
+                f"Установлена {v['current']}. {what} "
+                "Настройки и база данных сохранятся."
+            ),
+        )
+        dlg.actions = [
+            ft.Button(
+                content="Обновить сейчас",
+                icon=ft.Icons.SYSTEM_UPDATE,
+                on_click=lambda e: self._install_from_dialog(dlg),
+            ),
+            ft.Button(
+                content="Открыть страницу",
+                icon=ft.Icons.LINK,
+                url=v.get("url"),
+            ),
+            ft.Button(
+                content="Позже",
+                on_click=lambda e: _close_dialog(self.page, dlg),
+            ),
+        ]
+        _dialog(self.page, dlg)
+
+    async def _install_from_dialog(self, dlg) -> None:
+        try:
+            _close_dialog(self.page, dlg)
+        except Exception:  # noqa: BLE001
+            pass
+        await self.on_install_update()
 
     async def on_ping_llm(self, dlg) -> None:
         from normai.llm.client import LlmClient
