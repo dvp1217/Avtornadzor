@@ -11,9 +11,9 @@ from typing import Optional
 
 from ..search.tokenizer import normalize
 
-_CLAUSE_RE = re.compile(r"^(\d+(?:\.\d+)+(?:[а-яa-z])?)\s+(\S.*)$")
-_NUM_LINE_RE = re.compile(r"^(\d+(?:\.\d+)*(?:[а-яa-z])?)\s+(\S.*)$")
-_SECTION_RE = re.compile(r"^(\d+(?:\.\d+)*)\s+([А-ЯЁA-Z][^.!?]{2,100})$")
+_CLAUSE_RE = re.compile(r"^(\d+(?:\.\d+)+(?:[а-яa-z])?)\.?\s+(\S.*)$")
+_NUM_LINE_RE = re.compile(r"^(\d+(?:\.\d+)*(?:[а-яa-z])?)\.?\s+(\S.*)$")
+_SECTION_RE = re.compile(r"^(\d+(?:\.\d+)*)\.?\s+([А-ЯЁA-Z][^.!?]{2,100})$")
 _APP_RE = re.compile(r"^(Приложение\s+[А-ЯA-Z]|Прил\.\s*[А-ЯA-Z])\b", re.I)
 
 

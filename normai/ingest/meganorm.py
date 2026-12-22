@@ -1,11 +1,14 @@
-"""Загрузка документов с megаnorm.ru (бесплатная полнотекстовая база).
+"""Загрузка документов с meganorm.ru (бесплатная полнотекстовая база).
 
 Каталоги:
     СП   https://meganorm.ru/mega_doc/norm/sp_svod-pravil/sp_svod-pravil_0.html
     ГОСТ https://meganorm.ru/mega_doc/norm/gost_gosudarstvennyj-standart/gost_gosudarstvennyj-standart_0.html
     СНиП https://meganorm.ru/mega_doc/norm/snip_stroitelnye-normy-i-pravila/snip_stroitelnye-normy-i-pravila_0.html
 
-Страница документа: /Index2/1/<id>/<id><n>.htm
+Страница документа: /mega_doc/<раздел>/<рубрика>/0/<slug>.html
+(например /mega_doc/norm/pravila/0/sp_477_1325800_2020_….html).
+Раньше здесь ожидался формат /Index2/1/<id>/<id><n>.htm — по нему в
+каталоге не находилось ни одной ссылки, и импорт был пустым.
 """
 
 from __future__ import annotations
@@ -29,7 +32,29 @@ CATALOGS = {
     "snip": "https://meganorm.ru/mega_doc/norm/snip_stroitelnye-normy-i-pravila/snip_stroitelnye-normy-i-pravila_0.html",
 }
 
-_DOC_LINK_RE = re.compile(r"^/Index2/\d+/\d+/\d+\.htm$")
+_DOC_LINK_RE = re.compile(r"^/mega_doc/.+\.html?$", re.I)
+
+
+def _code_from_title(title: str) -> str:
+    """Обозначение из заголовка, если designation_from_title не распознал.
+
+    Берём первые два слова («СП 22.13330.2016 Основания…»), не падая
+    на заголовке из одного слова.
+    """
+    words = (title or "").split()
+    return " ".join(words[:2])
+
+
+def _is_document_link(a) -> bool:
+    """Отличить ссылку на документ от ссылок меню и каталогов."""
+    href = (a.get("href") or "").strip()
+    if not href or "#" in href or not _DOC_LINK_RE.match(href):
+        return False
+    text = a.get_text(" ", strip=True)
+    # в названии документа всегда есть номер; «СП», «ПУЭ», «2026» из меню — нет
+    if not re.search(r"\d", text):
+        return False
+    return bool(designation_from_title(text))
 
 
 def list_document_urls(catalog: str = "sp", pages: int = 1) -> list[str]:
@@ -42,12 +67,12 @@ def list_document_urls(catalog: str = "sp", pages: int = 1) -> list[str]:
         soup = BeautifulSoup(resp.text, "html.parser")
         seen: set[str] = set()
         for a in soup.find_all("a", href=True):
-            href = a["href"].strip()
-            if _DOC_LINK_RE.match(href):
-                full = urljoin(page_url, href)
-                if full not in seen:
-                    seen.add(full)
-                    urls.append(full)
+            if not _is_document_link(a):
+                continue
+            full = urljoin(page_url, a["href"].strip())
+            if full not in seen:
+                seen.add(full)
+                urls.append(full)
     return urls
 
 
@@ -56,10 +81,7 @@ def import_document_url(conn: sqlite3.Connection, url: str) -> dict:
     resp = fetch.get(url)
     html = resp.text
     title = title_from_html(html)
-    code = designation_from_title(title)
-    if not code:
-        # заголовок вида "СП 22.13330.2016 Основания..." — берём первые слова
-        code = (title.split()[0] + " " + title.split()[1]) if title else ""
+    code = designation_from_title(title) or _code_from_title(title)
     if not code:
         raise ValueError(f"не удалось определить обозначение: {url}")
 

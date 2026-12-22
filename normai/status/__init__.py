@@ -42,14 +42,18 @@ def check_protect_gost(
     from urllib.parse import urlencode
 
     results = []
+    errors: list[str] = []
     for category in ("sp", "gost"):
         url = f"{PROTECT_ORIGIN}/{category}?" + urlencode({"search": code, "page": 1})
         try:
             resp = fetch.get(url, timeout=timeout, pause=1.0)
-        except fetch.FetchError:
+        except fetch.FetchError as exc:
+            errors.append(f"{category}: {exc}")
             continue
         soup = BeautifulSoup(resp.text, "html.parser")
-        for row in soup.select("table tbody tr"):
+        # table tr, а не table tbody tr: реальный protect.gost.ru отдаёт
+        # таблицу без явного <tbody> (html.parser его не добавляет).
+        for row in soup.select("table tr"):
             cells = row.find_all("td", recursive=False)
             if len(cells) < 4:
                 continue
@@ -77,6 +81,10 @@ def check_protect_gost(
                     "source": "protect.gost.ru",
                 }
             )
+    if errors and not results:
+        # Не молчим о недоступности реестра: иначе «не найдено» выглядит
+        # как результат поиска, а запрос до сайта не дошёл.
+        raise fetch.FetchError("; ".join(errors))
     return _exact_first(results, code)
 
 
@@ -111,10 +119,7 @@ def check_fcs(code: str, timeout: float = 15.0) -> list[dict]:
     """Статусы СП через реестр ФАУ «ФЦС» (вхождение в официальный реестр)."""
     from ..ingest.fcs import search
 
-    try:
-        result = search(code, timeout=timeout)
-    except fetch.FetchError:
-        return []
+    result = search(code, timeout=timeout)
     out = []
     for item in result["items"]:
         if not item["code"] or not _code_matches(item["code"], code):
@@ -123,8 +128,9 @@ def check_fcs(code: str, timeout: float = 15.0) -> list[dict]:
             {
                 "code": item["code"],
                 "title": item["title"],
-                "status": "active",  # реестр ФЦС содержит действующие СП
-                "status_label": "в реестре ФЦС (действует)",
+                "status": item.get("status") or "unknown",
+                "status_label": item.get("status_label")
+                or ("в реестре ФЦС" if item.get("status") == "active" else ""),
                 "url": item["pdf_url"] or "https://faufcc.ru/",
                 "source": "faufcc.ru",
             }

@@ -8,9 +8,10 @@ from typing import Optional
 
 import httpx
 
-USER_AGENT = (
-    "iinzhener/1.0 (локальный справочник НТД; импорт для личного использования)"
-)
+# Заголовки HTTP должны быть ASCII: кириллица здесь ломала httpx
+# (UnicodeEncodeError до отправки запроса) и из-за этого не работали
+# проверка статусов и импорт с meganorm/cntd/fcs.
+USER_AGENT = "iinzhener/1.0 (+https://github.com/dvp1217/Avtornadzor)"
 
 _robots_cache: dict[str, urllib.robotparser.RobotFileParser] = {}
 _last_fetch: dict[str, float] = {}

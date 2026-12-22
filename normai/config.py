@@ -14,7 +14,7 @@ import tempfile
 from pathlib import Path
 
 APP_NAME = "ИИ инженер"
-VERSION = "1.0.8"
+VERSION = "1.0.9"
 
 # Корень проекта (каталог, в котором лежит папка normai/).
 # В собранной версии (EXE/APK) это каталог внутри сборки.

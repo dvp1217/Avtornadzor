@@ -29,6 +29,15 @@ _MD_LINK_RE = re.compile(r"\[([^\]]*)\]\([^)]*\)")
 _CLAUSE_START_RE = re.compile(
     r"^((?:\d+(?:\.\d+)+(?:[а-яa-z])?|[А-ЯA-Z]\.\d+))\s+(\S.*)$"
 )
+# В части документов корпуса номера пунктов и заголовки набраны жирным:
+#   **3.2** **термин:** Определение…   — пункт
+#   **7.3 Проверка устойчивости…**      — заголовок подраздела
+# Без обработки такие строки пропускались целиком (ГОСТ 31937-2024 и
+# СП 56.13330.2021 приходили с нулём пунктов).
+_BOLD_CLAUSE_RE = re.compile(
+    r"^\*\*(\d+(?:\.\d+)+(?:[а-яa-z])?|[А-ЯA-Z]\.\d+)\*\*\s*(\S.*)$"
+)
+_BOLD_HEAD_RE = re.compile(r"^\*\*(\d+(?:\.\d+)*[а-я]?)\s+(.+?)\*\*\s*$")
 _SECTION_RE = re.compile(r"^##\s+(\d+(?:\.\d+)*)\s+(.+)$")
 _APPENDIX_RE = re.compile(
     r"^(Приложение\s+[А-ЯA-Z]|Прил\.\s*[А-ЯA-Z])\.?\s*(.*)$", re.I
@@ -82,6 +91,22 @@ def parse_body(body: str) -> list[dict]:
             continue
 
         stripped = line.strip()
+        m_bold_head = _BOLD_HEAD_RE.match(stripped)
+        if m_bold_head:
+            flush()
+            heading = f"{m_bold_head.group(1)} {_clean_md(m_bold_head.group(2))}"
+            current = None
+            continue
+        m_bold_clause = _BOLD_CLAUSE_RE.match(stripped)
+        if m_bold_clause:
+            flush()
+            current = {
+                "path": m_bold_clause.group(1),
+                "heading": heading,
+                "text": _clean_md(m_bold_clause.group(2)),
+            }
+            clauses.append(current)
+            continue
         m_cl = _CLAUSE_START_RE.match(stripped)
         if m_cl:
             flush()

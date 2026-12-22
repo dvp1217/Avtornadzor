@@ -70,5 +70,6 @@ def designation_from_title(title: str) -> Optional[str]:
     )
     if not m:
         return None
-    code = re.sub(r"\s+", " ", m.group(1)).strip()
+    # в заголовках meganorm после обозначения стоит точка: «СП 477.1325800.2020.»
+    code = re.sub(r"\s+", " ", m.group(1)).strip().rstrip(".")
     return code.upper() if code.upper().startswith("ГОСТ") else code

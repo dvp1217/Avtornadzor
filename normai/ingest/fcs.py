@@ -14,7 +14,6 @@ from __future__ import annotations
 
 import json
 import sqlite3
-import time
 from typing import Optional
 from urllib.parse import urlencode
 
@@ -59,11 +58,14 @@ def search(query: str, page: int = 1, timeout: float = 15.0) -> dict:
         attrs = row.get("attributes") or row
         code, title = _extract(attrs)
         pdf = _pdf_url(row)
+        status = _status_from_state(row.get("state"))
         items.append(
             {
                 "id": row.get("id"),
                 "code": code,
                 "title": title,
+                "status": status,
+                "status_label": _state_label(row.get("state")),
                 "pdf_url": pdf,
                 "raw": attrs,
             }
@@ -108,11 +110,38 @@ def _deep_find(obj: dict) -> tuple[str, str]:
     return code, title
 
 
+def _status_from_state(state: Optional[dict]) -> str:
+    """Статус записи реестра: active / cancelled / unknown."""
+    if not isinstance(state, dict):
+        return "unknown"
+    raw = f"{state.get('name') or ''} {state.get('title') or ''}".casefold().replace(
+        "ё", "е"
+    )
+    if "отмен" in raw or "истек" in raw or "не действ" in raw or "cancelled" in raw:
+        return "cancelled"
+    if "действ" in raw or "active" in raw:
+        return "active"
+    return "unknown"
+
+
+def _state_label(state: Optional[dict]) -> str:
+    if isinstance(state, dict):
+        return str(state.get("title") or state.get("name") or "").strip()
+    return ""
+
+
 def _pdf_url(row: dict) -> Optional[str]:
+    # Реальный API отдаёт asset как {"data": {...links…}}; раньше код читал
+    # asset.links и терял ссылку на PDF.
     asset = row.get("asset")
+    nodes = [asset]
     if isinstance(asset, dict):
-        links = asset.get("links") or {}
-        url = links.get("open") or links.get("self")
+        nodes.append(asset.get("data"))
+    for node in nodes:
+        if not isinstance(node, dict):
+            continue
+        links = node.get("links") or {}
+        url = links.get("open") or links.get("download") or links.get("self")
         if isinstance(url, str) and url.startswith("https://"):
             return url
     return None
@@ -130,7 +159,7 @@ def register_found(conn: sqlite3.Connection, query: str) -> list[dict]:
             "code_key": normalize_code(item["code"]),
             "title": item["title"] or item["code"],
             "kind": detect_kind(item["code"]),
-            "status": "unknown",
+            "status": item.get("status") or "unknown",
             "source": "fcs",
             "source_url": item["pdf_url"] or "https://faufcc.ru/",
         }

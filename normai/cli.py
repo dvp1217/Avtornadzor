@@ -237,6 +237,34 @@ def cmd_pack_import(args) -> int:
     if imported:
         print(f"Импортировано локальных документов: {len(imported)}, "
               f"пунктов: {sum(r['clauses'] for r in imported)}")
+
+    if args.fill:
+        filled = 0
+        for d in pack["docs"]:
+            url = d.get("url") or ""
+            row = conn.execute(
+                "SELECT id FROM documents WHERE code = ?", (d["code"],)
+            ).fetchone()
+            if row:
+                have = conn.execute(
+                    "SELECT count(*) FROM clauses WHERE doc_id = ?", (row["id"],)
+                ).fetchone()[0]
+                if have:
+                    continue
+            try:
+                if "meganorm.ru" in url:
+                    from .ingest.meganorm import import_document_url as import_url
+                elif "docs.cntd.ru" in url:
+                    from .ingest.cntd import import_document_url as import_url
+                else:
+                    continue
+                res = import_url(conn, url)
+                print(f"  Загружено: {res['code']} — {res['clauses']} пунктов")
+                filled += 1
+            except Exception as exc:  # noqa: BLE001 — один документ не рвёт пакет
+                print(f"  ОШИБКА {d['code']} ({url}): {exc}")
+        print(f"Дозагружено документов: {filled}")
+
     from .db import stats
 
     print("Итого в базе:", stats(conn))
@@ -346,6 +374,11 @@ def build_parser() -> argparse.ArgumentParser:
 
     sp = sub.add_parser("pack-import", help="импорт тематического пакета")
     sp.add_argument("name", help="tepl_seti | energo | pozh | stroit")
+    sp.add_argument(
+        "--fill",
+        action="store_true",
+        help="дозагрузить тексты документов пакета с meganorm.ru и docs.cntd.ru",
+    )
     sp.set_defaults(func=cmd_pack_import)
 
     sp = sub.add_parser("update", help="Автообновление: версия + статусы документов")
