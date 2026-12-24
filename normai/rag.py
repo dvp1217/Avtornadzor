@@ -1,0 +1,238 @@
+"""RAG-обёртка: поиск пунктов -> (опционально) ответ LLM со ссылками.
+
+Главное правило: цифры и допуски берутся ТОЛЬКО из найденных пунктов.
+Если LLM выключен/недоступен — возвращаются результаты поиска.
+"""
+
+from __future__ import annotations
+
+import sqlite3
+import time
+from dataclasses import dataclass, field
+from typing import Optional
+
+from .llm.client import LlmAborted, LlmClient, LlmError
+from .search.hybrid import search as hybrid_search
+from .search.tokenizer import make_snippet
+
+SYSTEM_PROMPT = (
+    "Ты — инженер-нормоконтрольщик на строительной площадке. "
+    "Отвечай СТРОГО по приведённым фрагментам нормативных документов. "
+    "В каждом ответе обязательно указывай обозначение документа и номер пункта "
+    "(например: СП 22.13330.2016, п. 5.1.1; приложение: СП 124.13330.2012, прил. А, табл. А.3). "
+    "Не выдумывай цифры и допуски, которых нет в фрагментах. "
+    "Если фрагменты содержат ответ — дай его кратко, с конкретными числами. "
+    "Если фрагменты только указывают нужный раздел (например: «принимать по приложению А»), "
+    "а самого раздела среди фрагментов нет — так и напиши: какой пункт к нему отсылает, "
+    "что установлено найденными пунктами, и что полного текста раздела в фрагментах нет. "
+    "Если ответа нет совсем — напиши «В локальной базе нет ответа на этот вопрос» "
+    "и укажи, какой раздел или приложение документа следует добавить в базу. "
+    "Отвечай по-русски."
+)
+
+
+@dataclass
+class RagResult:
+    query: str
+    hits: list = field(default_factory=list)
+    answer: Optional[str] = None
+    llm_used: bool = False
+    error: Optional[str] = None
+    # ответ собран из найденных пунктов без пояснений ИИ (ИИ завис/недоступен)
+    fallback: bool = False
+    # пользователь нажал «Стоп»
+    aborted: bool = False
+
+    @property
+    def mode(self) -> str:
+        if self.answer and self.llm_used:
+            return "llm"
+        if self.answer and self.fallback:
+            return "fallback"
+        if self.answer:
+            return "no_llm"
+        return "search" if self.hits else "empty"
+
+
+def build_fallback_answer(hits, reason: str) -> str:
+    """Ответ «без ИИ»: найденные положения НТД. Используется, когда ИИ завис
+    или недоступен, — чтобы пользователь получил пункты, а не тишину."""
+    if not hits:
+        return (
+            f"**{reason}**\n\nВ базе НТД ничего не нашлось по этому вопросу. "
+            "Попробуйте переформулировать (обозначение документа, оборудование, "
+            "параметр)."
+        )
+    parts = []
+    for h in hits[:4]:
+        loc = f"п. {h.path}" + (f" — {h.heading}" if getattr(h, "heading", None) else "")
+        text = getattr(h, "text", "") or ""
+        if len(text) > 650:
+            text = text[:650].rstrip() + "…"
+        parts.append(f"**{h.doc_code}** — {loc}\n{text}")
+    return (
+        f"**{reason}** Ниже — найденные положения НТД по вашему вопросу "
+        "(без пояснений ИИ):\n\n"
+        + "\n\n".join(parts)
+        + "\n\n_Сверяйте формулировки с действующей редакцией документа._"
+    )
+
+
+def _context_block(hits) -> str:
+    parts = []
+    for i, h in enumerate(hits, 1):
+        parts.append(
+            f"[{i}] {h.doc_code} «{h.doc_title}», п. {h.path}"
+            + (f" ({h.heading})" if h.heading else "")
+            + f"\n{h.text}"
+        )
+    return "\n\n".join(parts)
+
+
+def short_reason(err: str) -> str:
+    """Короткая причина сбоя ИИ для фолбэк-ответа (по тексту ошибки клиента)."""
+    low = (err or "").lower()
+    if "не запущен" in low or "отклонено" in low or "не установлен" in low:
+        return "ИИ-сервер не запущен."
+    if (
+        "не ответила вовремя" in low
+        or "замолчала" in low
+        or "время ожидания" in low
+        or "не ответил за" in low
+        or "timeout" in low
+    ):
+        return "ИИ не успел ответить (сработал таймаут)."
+    if "пустой ответ" in low:
+        return "ИИ вернул пустой ответ."
+    if "http" in low:
+        return "ИИ-сервер вернул ошибку."
+    if "оффлайн" in low:
+        return "Оффлайн-режим: внешний ИИ отключён."
+    if "остановлен" in low:
+        return "ИИ-ответ остановлен."
+    return "ИИ сейчас не отвечает."
+
+
+def ask(
+    conn: sqlite3.Connection,
+    query: str,
+    limit: int = 8,
+    use_llm: Optional[bool] = None,
+    client: Optional[LlmClient] = None,
+    topic: Optional[str] = None,
+) -> RagResult:
+    """Ищет релевантные пункты; при включённом LLM формирует ответ со ссылками."""
+    hits = hybrid_search(conn, query, limit=limit, topic=topic)
+    result = RagResult(query=query, hits=hits)
+    if not hits:
+        return result
+
+    want_llm = use_llm
+    if want_llm is None:
+        from . import config
+
+        want_llm = bool(config.load_settings().get("llm_enabled"))
+    if not want_llm:
+        return result
+
+    client = client or LlmClient()
+    if client.is_cancelled():
+        result.aborted = True
+        result.error = "ИИ-ответ остановлен пользователем"
+        return result
+
+    # Предполётная проверка (до ~5 с): сервер жив, endpoint и модель корректны.
+    # Не запущен / не тот адрес — точная причина СРАЗУ, без таймаутов и
+    # бессмысленных повторов; /v1 и имя модели исправляются автоматически.
+    # (у подставных клиентов из тестов метода может не быть — пропускаем)
+    note = ""
+    ensure = getattr(client, "ensure_ready", None)
+    if callable(ensure):
+        try:
+            note = ensure()
+        except LlmError as exc:
+            result.error = str(exc)
+            result.answer = build_fallback_answer(hits, short_reason(str(exc)))
+            result.fallback = True
+            return result
+
+    messages = [
+        {"role": "system", "content": SYSTEM_PROMPT},
+        {
+            "role": "user",
+            "content": (
+                f"Вопрос с площадки: {query}\n\n"
+                f"Фрагменты нормативных документов:\n{_context_block(hits)}"
+            ),
+        },
+    ]
+
+    # Анти-зависание: несколько попыток, частичный ответ не выбрасываем,
+    # полный отказ ИИ → найденные пункты без пояснений (fallback), а не тишина.
+    from . import config as _config
+
+    try:
+        attempts = int(_config.load_settings().get("llm_attempts") or 2)
+    except (TypeError, ValueError):
+        attempts = 2
+    attempts = max(1, min(4, attempts))
+
+    last_error = ""
+    for i in range(attempts):
+        if client.is_cancelled():
+            result.aborted = True
+            result.error = "ИИ-ответ остановлен пользователем"
+            break
+        try:
+            result.answer = client.chat(messages)
+            if note:
+                # автопоправка endpoint/модели — сообщим пользователю
+                result.answer = (
+                    result.answer + f"\n\n_Примечание: {note}._"
+                )
+            result.llm_used = True
+            return result
+        except LlmAborted as exc:
+            result.aborted = True
+            result.error = str(exc)
+            break
+        except LlmError as exc:
+            partial = (getattr(exc, "partial", "") or "").strip()
+            if len(partial) > 250:
+                # уже есть содержательная часть ответа — не выбрасываем её
+                result.answer = (
+                    partial
+                    + "\n\n_⚠ Ответ оборван из-за сбоя связи с ИИ. "
+                    "Нажмите «Повторить», чтобы получить полный ответ._"
+                )
+                result.llm_used = True
+                result.error = "ответ оборван"
+                return result
+            last_error = str(exc)
+            if getattr(exc, "no_retry", False):
+                # сервер не запущен / HTTP 4xx — повторять бессмысленно
+                break
+            if i < attempts - 1:
+                time.sleep(0.4 if i == 0 else 1.2)
+        except Exception as exc:  # noqa: BLE001 — пункты уже найдены: не теряем их
+            last_error = f"ИИ недоступен: {type(exc).__name__}: {exc}"
+            break
+
+    if not result.answer and not result.aborted:
+        result.error = last_error or "ИИ не ответил"
+        result.answer = build_fallback_answer(hits, short_reason(result.error))
+        result.fallback = True
+    return result
+
+
+def search_only(
+    conn: sqlite3.Connection,
+    query: str,
+    limit: int = 10,
+    topic: Optional[str] = None,
+) -> list:
+    return hybrid_search(conn, query, limit=limit, topic=topic)
+
+
+def snippet_of(hit) -> str:
+    return make_snippet(hit.text, "")[0]
