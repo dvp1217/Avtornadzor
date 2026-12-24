@@ -32,6 +32,12 @@ jobs:
         with:
           python-version: "3.11"
 
+      - uses: subosito/flutter-action@v2
+        with:
+          flutter-version: "3.47.9"
+          channel: stable
+          cache: true
+
       - name: Зависимости
         run: |
           pip install --upgrade pip
@@ -44,7 +50,7 @@ jobs:
         run: gh release download v1.0.10 --repo ${{ github.repository }} --pattern normai.db --dir data --clobber
 
       - name: Сборка Windows
-        run: flet build windows
+        run: flet build windows --yes
 
       - name: Упаковка (exe в корне zip — так ожидает автообновление)
         shell: pwsh
@@ -77,6 +83,12 @@ jobs:
         with:
           python-version: "3.11"
 
+      - uses: subosito/flutter-action@v2
+        with:
+          flutter-version: "3.47.9"
+          channel: stable
+          cache: true
+
       - name: Лицензии Android SDK
         run: yes | "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" --licenses >/dev/null || true
 
@@ -91,7 +103,7 @@ jobs:
         run: gh release download v1.0.10 --repo ${{ github.repository }} --pattern normai.db --dir data --clobber
 
       - name: Сборка APK
-        run: flet build apk
+        run: flet build apk --yes
 
       - name: Сбор артефакта
         run: |
