@@ -1,0 +1,10 @@
+[project]
+name = "avtornadzor"
+version = "1.0.11"
+description = "ИИ инженер — нормативный справочник (СП/ГОСТ/СНиП) с локальным LLM и RAG"
+requires-python = ">=3.10"
+
+[tool.flet]
+product_name = "ИИ инженер"
+bundle_identifier = "ru.avtornadzor.app"
+org_name = "Avtornadzor"
