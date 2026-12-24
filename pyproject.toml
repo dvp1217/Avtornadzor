@@ -1,10 +1,55 @@
 [project]
-name = "avtornadzor"
+name = "iinzhener"
 version = "1.0.11"
-description = "ИИ инженер — нормативный справочник (СП/ГОСТ/СНиП) с локальным LLM и RAG"
+description = "ИИ инженер — локальный ИИ-справочник нормативных допусков и расстояний (СП, ГОСТ, СНиП) для строительной площадки"
+readme = "README.md"
 requires-python = ">=3.10"
+license = { text = "MIT" }
+
+dependencies = [
+    # пин под версию, на которой проверены события/рендер (релизы воспроизводимы)
+    "flet==1.1.4",
+    "httpx>=0.27",
+    "beautifulsoup4>=4.12",
+    "snowballstemmer>=2.2",
+]
+
+[project.optional-dependencies]
+dev = ["pytest>=8"]
+# Векторный поиск (опционально; требует ONNX-модель в data/models/)
+vectors = ["onnxruntime>=1.17", "tokenizers>=0.19", "numpy>=1.26"]
 
 [tool.flet]
-product_name = "ИИ инженер"
-bundle_identifier = "ru.avtornadzor.app"
-org_name = "Avtornadzor"
+product = "ИИ инженер"
+artifact = "iinzhener"
+org = "ru.avtornadzor"
+bundle_id = "ru.avtornadzor.iinzhener"
+description = "Локальный справочник нормативов с ИИ-поиском"
+company = "Avtornadzor"
+build_number = 1
+
+[tool.flet.android]
+# INTERNET добавляется по умолчанию; нужен для загрузки корпуса и проверки статусов
+artifact = "iinzhener"
+
+[tool.flet.app]
+# Что НЕ тащить в бандл (data/normai.db — тащим, сырой корпус и разработку — нет).
+# Оба слэша перечислены: serious_python сравнивает пути с сепаратором ОС
+# (на Windows путь запишется как data\corpus).
+exclude = [
+    "tests",
+    "tools",
+    "corpus",
+    "docs",
+    'docs\\',
+    "dist",
+    "data/corpus",
+    'data\corpus',
+    "data/models",
+    'data\models',
+    "data/settings.json",
+    'data\settings.json',
+]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
