@@ -481,3 +481,63 @@ def update_data(conn, progress: Progress = None) -> dict:
             f"Статусы: проверено {statuses['checked']}, обновлено {statuses['updated']}"
         )
     return {"version": version, "statuses": statuses}
+
+
+# -------------------------------------------------- тихая автоустановка
+def auto_install_app_update(
+    progress: Progress = None,
+    app_dir=None,
+    pid: Optional[int] = None,
+    check=None,
+    download=None,
+    prepare=None,
+) -> dict:
+    """Тихая установка обновления программы (настройка «устанавливать
+    обновления автоматически», выключена по умолчанию).
+
+    Проверяет релиз, скачивает zip Windows-сборки, готовит сценарий замены
+    и запускает его: после выхода программы файлы подменяются, программа
+    перезапускается. Возвращаемое значение объясняет, что произошло:
+    ``{"action": "not-available" | "no-asset" | "not-windows" | "installed",
+       "version": str | None, "error": str | None}``
+
+    Аргументы check/download/prepare — точки подмены для тестов.
+    """
+    import os
+    import subprocess
+    import sys
+
+    check = check or check_app_version
+    download = download or download_app_update
+    prepare = prepare or prepare_windows_update
+
+    def say(msg: str) -> None:
+        if progress:
+            progress(msg)
+
+    if sys.platform != "win32":
+        return {"action": "not-windows", "version": None, "error": None}
+    try:
+        v = check()
+    except Exception as exc:  # noqa: BLE001 — сеть/JSON: тихо откладываем
+        return {"action": "not-available", "version": None, "error": str(exc)}
+    if not v.get("update_available"):
+        return {"action": "not-available", "version": None, "error": None}
+    if not v.get("asset_url"):
+        return {"action": "no-asset", "version": v.get("latest"), "error": None}
+    try:
+        say(f"Тихая установка обновления до {v['latest']}…")
+        zip_path = download(
+            v["asset_url"],
+            v.get("asset_size"),
+            None,
+            600.0,
+            say,
+        )
+        say("Готовлю замену файлов…")
+        cmd = prepare(zip_path, app_dir=app_dir, pid=pid)
+        subprocess.Popen(["cmd", "/c", str(cmd)])
+        say("Обновление будет установлено при выходе из программы.")
+        return {"action": "installed", "version": v["latest"], "error": None}
+    except Exception as exc:  # noqa: BLE001 — при сбое остаётся ручная установка
+        return {"action": "failed", "version": v.get("latest"), "error": str(exc)}
