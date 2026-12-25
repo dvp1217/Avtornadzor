@@ -47,7 +47,9 @@ PACKS: dict[str, dict] = {
             {"code": "СП 58.13330.2019", "title": "Гидротехнические сооружения. Основные положения (актуализированная редакция СНиП 33-01-2003)", "status": "active",
              "url": "https://api.faufcc.ru/api/assets/549731e3-3958-4004-a4b2-1175787f4632"},
             {"code": "ПУЭ 7", "title": "Правила устройства электроустановок, 7-е издание", "status": "active",
-             "url": "https://meganorm.ru/mega_doc/PUE/pue/0/spravochnaya_informatsiya_pravila_ustroystva.html"},
+             "url": "https://meganorm.ru/Data2/1/4294849/4294849522.htm"},
+            {"code": "ПУЭ 6", "title": "Правила устройства электроустановок, 6-е издание (действующие главы)", "status": "active",
+             "url": "https://meganorm.ru/Data2/1/4294814/4294814088.htm"},
             # Электроустановки и электроснабжение
             {"code": "СП 256.1325800.2016", "title": "Электроустановки жилых и общественных зданий. Правила проектирования и монтажа", "status": "active",
              "url": "https://meganorm.ru/mega_doc/norm_update_26042025/pravila/0/sp_256_1325800_2016_svod_pravil_elektroustanovki_zhilykh_i.html"},

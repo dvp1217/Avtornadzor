@@ -25,6 +25,7 @@ import argparse
 import json
 import os
 import sys
+import time
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -47,6 +48,7 @@ FORCE_FULL_IMPORT = {
     ],
     "energo": [
         "ПУЭ 7",                        # Правила устройства электроустановок, 7-е изд.
+        "ПУЭ 6",                        # Правила устройства электроустановок, 6-е изд. (гл. 2.5 и др.)
         "СП 76.13330.2016",             # электроустановки зданий и помещений
         "СП 256.1325800.2016",          # электроустановки жилых/общественных зданий
         "СП 423.1325800.2018",          # заземление и защита от молнии
@@ -61,11 +63,32 @@ FORCE_FULL_IMPORT = {
 }
 
 # Объём полных текстов, ниже которого сборка кричит в лог (не роняет CI,
-# но релиз надо проверять глазами): у ПУЭ 7 больше 1700 пунктов — если
-# импортировалось меньше 300, страница-источник, скорее всего, изменилась.
+# но релиз надо проверять глазами): у ПУЭ больше 2000 пунктов (оба
+# издания) — если импортировалось слишком мало, страница-источник,
+# скорее всего, изменилась или отдала заглушку.
 MIN_CLAUSES_WARNING = {
     "ПУЭ 7": 300,
+    "ПУЭ 6": 500,
     "СП 76.13330.2016": 150,
+}
+
+# Запасные источники полного текста: основной URL из реестра может
+# отдать заглушку (у ПУЭ «справочная информация» без текста) или
+# таймаутить (docs.cntd.ru). Кандидаты импортируются ВСЕ (вставка
+# add-only, дубликаты чистятся по (doc_id, path)).
+EXTRA_FULLTEXT_URLS = {
+    "ПУЭ 7": [
+        "https://meganorm.ru/Index2/1/4294849/4294849522.htm",
+    ],
+    "ПУЭ 6": [
+        "https://meganorm.ru/Index2/1/4294814/4294814088.htm",
+    ],
+    "СП 61.13330.2012": [
+        "https://meganorm.ru/mega_doc/norm/perechen/0/sp_61_13330_2012_svod_pravil_teplovaya_izolyatsiya.html",
+    ],
+    "ГОСТ 30732-2020": [
+        "https://meganorm.ru/Data2/1/4293719/4293719478.htm",
+    ],
 }
 
 
@@ -97,7 +120,20 @@ def _import_full_text_keep_existing(conn, url: str, fallback_code: str) -> dict:
     except ImportError:  # pragma: no cover
         _code_from_title = None
 
-    resp = norm_fetch.get(url)
+    resp = None
+    last_exc: Exception | None = None
+    for attempt in (1, 2, 3):  # meganorm/cntd душат частые запросы — ретраи обязательны
+        try:
+            resp = norm_fetch.get(url, timeout=60.0)
+            resp.raise_for_status()
+            break
+        except Exception as exc:  # noqa: BLE001
+            last_exc = exc
+            resp = None
+            if attempt < 3:
+                time.sleep(5 * attempt)
+    if resp is None:
+        raise last_exc if last_exc else RuntimeError(f"fetch failed: {url}")
     html = resp.text
     title = title_from_html(html)
     code = designation_from_title(title)
@@ -109,15 +145,11 @@ def _import_full_text_keep_existing(conn, url: str, fallback_code: str) -> dict:
         m = _re.search(r"([А-ЯЁ][а-яё]+\s+[\d./]+[-–]\d{2,4})", title or "")
         code = m.group(1) if m else fallback_code
 
-    # Приоритет реестра: если код из заголовка страницы не совпал с кодом
-    # документа реестра (у ПУЭ 7 заголовок meganorm не содержит «ПУЭ 7»),
-    # привязываем пункты к документу реестра — иначе ИИ не найдёт текст.
-    if fallback_code and code != fallback_code:
-        frow = conn.execute(
-            "SELECT id FROM documents WHERE code = ?", (fallback_code,)
-        ).fetchone()
-        if frow:
-            code = fallback_code
+    # Приоритет реестра: привязываем пункты к документу реестра (у ПУЭ
+    # заголовок meganorm вообще не содержит «ПУЭ 7», у cntd — свои
+    # вариации). Если документа ещё нет, он будет создан с кодом реестра.
+    if fallback_code:
+        code = fallback_code
 
     clauses = split_clauses(soup_text(html))
     row = conn.execute(
@@ -141,6 +173,29 @@ def _import_full_text_keep_existing(conn, url: str, fallback_code: str) -> dict:
     n = insert_clauses(conn, doc_id, code, clauses)
     conn.commit()
     return {"code": code, "clauses": n, "doc_id": doc_id, "url": url}
+
+
+def _emit_diagnostic_annotations(summary: dict, gate: str, ok: bool = False) -> None:
+    """Диагностику — в annotations чек-рана (читаются через api.github.com).
+
+    Логи Actions и артефакты из песочницы недоступны (EOF), а summary
+    шага через API не отдаётся. Строки ::notice:: / ::error:: GitHub
+    превращает в аннотации check-run — их видно всегда.
+    """
+    print(
+        "::notice::FULLTEXT "
+        + json.dumps(summary.get("fulltext", {}), ensure_ascii=False),
+        flush=True,
+    )
+    errs = summary.get("fulltext_errors", {})
+    if errs:
+        print(
+            "::error::FULLTEXT_ERRORS "
+            + json.dumps(errs, ensure_ascii=False)[:1200],
+            flush=True,
+        )
+    level = "notice" if ok else "error"
+    print(f"::{level}::GATE {gate}", flush=True)
 
 
 def main() -> int:
@@ -214,6 +269,8 @@ def main() -> int:
                     _log(f"ОШИБКА корпуса {md.name}: {exc}")
 
     # --- 3) полные тексты приоритетных документов -------------------------
+    fulltext_counts: dict[str, int] = {}
+    fulltext_errors: dict[str, str] = {}
     if not args.no_fetch:
         # ВАЖНО: импорт БЕЗ удаления существующих пунктов — корпусные
         # приложения А.1/А.3 обязаны выжить, полный текст только добавляет
@@ -229,6 +286,7 @@ def main() -> int:
                     continue
                 try:
                     res = _import_full_text_keep_existing(conn, meta["url"], code)
+                    fulltext_counts[code] = res["clauses"]
                     _log(
                         f"Полный текст: {code} — +{res['clauses']} пунктов "
                         f"(как «{res['code']}»)"
@@ -241,7 +299,27 @@ def main() -> int:
                         )
                 except Exception as exc:  # noqa: BLE001 — один документ не рвёт сборку
                     conn.rollback()
+                    fulltext_errors[code] = str(exc)[:200]
                     _log(f"ОШИБКА полного текста {code}: {exc}")
+                finally:
+                    time.sleep(2)  # пауза между документами — бережём источник
+
+                # Запасные источники: основной URL может отдать заглушку
+                # (0 пунктов) или таймаутить — пробуем альтернативы всегда.
+                for alt_url in EXTRA_FULLTEXT_URLS.get(code, []):
+                    try:
+                        res = _import_full_text_keep_existing(conn, alt_url, code)
+                        fulltext_counts[f"{code} (alt)"] = res["clauses"]
+                        _log(
+                            f"Полный текст (alt): {code} — +{res['clauses']} "
+                            f"пунктов из {alt_url}"
+                        )
+                    except Exception as exc:  # noqa: BLE001
+                        conn.rollback()
+                        fulltext_errors[f"{code} (alt)"] = str(exc)[:200]
+                        _log(f"ОШИБКА полного текста (alt) {code}: {exc}")
+                    finally:
+                        time.sleep(2)
 
         # дедупликация: один пункт на (документ, путь) — приоритет у
         # первого вхождения (корпусных пунктов); лишние строки и их FTS
@@ -282,13 +360,22 @@ def main() -> int:
         "appendix_clauses": appendices,
         "sp124_appendices": sp124_appendix,
         "pue_clauses": pue_clauses,
+        "fulltext": fulltext_counts,
+        "fulltext_errors": fulltext_errors,
         "size_mb": round(db_path.stat().st_size / (1024 * 1024), 1),
     }
     print("SUMMARY " + json.dumps(summary, ensure_ascii=False), flush=True)
+    if not args.no_fetch:
+        _emit_diagnostic_annotations(
+            summary,
+            "ok pue=" + str(pue_clauses) + " docs=" + str(docs) + " clauses=" + str(clauses),
+            ok=True,
+        )
 
     # жёсткие требования: приложения СП 124 и текст ПУЭ обязаны быть в базе
     if sp124_appendix == 0 and not args.no_fetch:
         _log("ПРОВАЛ: в базе нет приложений СП 124 — проверь импорт")
+        _emit_diagnostic_annotations(summary, f"sp124_appendices=0 pue={pue_clauses}")
         return 2
     low_pue = MIN_CLAUSES_WARNING.get("ПУЭ 7")
     if not args.no_fetch and low_pue and pue_clauses < low_pue:
@@ -296,6 +383,7 @@ def main() -> int:
             f"ПРОВАЛ: у ПУЭ {pue_clauses} пунктов (< {low_pue}) — "
             "релиз без текста ПУЭ выпускать нельзя"
         )
+        _emit_diagnostic_annotations(summary, f"pue_clauses={pue_clauses} < {low_pue}")
         return 3
     return 0
 

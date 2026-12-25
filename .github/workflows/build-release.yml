@@ -47,7 +47,13 @@ jobs:
 
       - name: Полные тексты с приложениями (meganorm / cntd)
         run: |
-          python tools/build_full_db.py --data-dir data --pack tepl_seti,energo --out normai.db
+          set -o pipefail
+          python tools/build_full_db.py --data-dir data --pack tepl_seti,energo --out normai.db 2>&1 | tee build_db.log
+
+      - name: Отчёт сборки базы в summary (читается через API при падении)
+        if: always()
+        run: |
+          [ -f build_db.log ] && tail -n 150 build_db.log >> "$GITHUB_STEP_SUMMARY" || true
 
       - name: Проверка базы
         run: |
