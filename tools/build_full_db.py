@@ -175,7 +175,7 @@ def _import_full_text_keep_existing(conn, url: str, fallback_code: str) -> dict:
     return {"code": code, "clauses": n, "doc_id": doc_id, "url": url}
 
 
-def _emit_diagnostic_annotations(summary: dict, gate: str) -> None:
+def _emit_diagnostic_annotations(summary: dict, gate: str, ok: bool = False) -> None:
     """Диагностику — в annotations чек-рана (читаются через api.github.com).
 
     Логи Actions и артефакты из песочницы недоступны (EOF), а summary
@@ -194,7 +194,8 @@ def _emit_diagnostic_annotations(summary: dict, gate: str) -> None:
             + json.dumps(errs, ensure_ascii=False)[:1200],
             flush=True,
         )
-    print(f"::error::GATE {gate}", flush=True)
+    level = "notice" if ok else "error"
+    print(f"::{level}::GATE {gate}", flush=True)
 
 
 def main() -> int:
@@ -364,6 +365,12 @@ def main() -> int:
         "size_mb": round(db_path.stat().st_size / (1024 * 1024), 1),
     }
     print("SUMMARY " + json.dumps(summary, ensure_ascii=False), flush=True)
+    if not args.no_fetch:
+        _emit_diagnostic_annotations(
+            summary,
+            "ok pue=" + str(pue_clauses) + " docs=" + str(docs) + " clauses=" + str(clauses),
+            ok=True,
+        )
 
     # жёсткие требования: приложения СП 124 и текст ПУЭ обязаны быть в базе
     if sp124_appendix == 0 and not args.no_fetch:
