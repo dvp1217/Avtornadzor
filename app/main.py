@@ -10,6 +10,7 @@ from __future__ import annotations
 import asyncio
 import os
 import sys
+import time
 from pathlib import Path
 
 import flet as ft
@@ -282,6 +283,12 @@ class App:
                         icon_color=ft.Colors.WHITE,
                         tooltip="Автообновление: версия + статусы базы",
                         on_click=self.on_update_data,
+                    ),
+                    ft.IconButton(
+                        icon=ft.Icons.FACT_CHECK,
+                        icon_color=ft.Colors.WHITE,
+                        tooltip="Проверить документ на недействующие нормы",
+                        on_click=self.on_inspector,
                     ),
                     ft.IconButton(
                         icon=ft.Icons.SETTINGS,
@@ -1310,6 +1317,242 @@ class App:
         self.answer_card.visible = False
         self.show_hint()
         self.page.update()
+
+    # ------------------------------------------------------- инспектор норм
+    @staticmethod
+    def _audit_row(ref, on_online_check) -> ft.Control:
+        """Строка отчёта: точка-статус, обозначение, название/контекст, кнопка."""
+        label, color = {
+            "active": ("действует", ft.Colors.GREEN_600),
+            "cancelled": ("ОТМЕНЁН", ft.Colors.RED_600),
+            "unknown": ("статус не проверен", ft.Colors.GREY_600),
+            "not_in_db": ("нет в базе", ft.Colors.AMBER_700),
+        }[ref.status]
+        need_check = ref.status in ("unknown", "not_in_db")
+        col = ft.Column(
+            [
+                ft.Row(
+                    [
+                        ft.Text(ref.code, weight=ft.FontWeight.BOLD),
+                        ft.Text(label, size=12, color=color, weight=ft.FontWeight.BOLD),
+                    ],
+                    spacing=8,
+                ),
+                ft.Text(
+                    ref.title or ref.context or "—",
+                    size=12,
+                    color=ft.Colors.GREY_700,
+                    max_lines=2,
+                ),
+            ],
+            spacing=2,
+            expand=True,
+        )
+        row_controls: list = [
+            ft.Container(width=9, height=9, bgcolor=color, border_radius=5),
+            col,
+        ]
+        if need_check:
+            row_controls.append(
+                ft.TextButton(
+                    content="Проверить в реестрах",
+                    on_click=lambda e, code=ref.code: on_online_check(code),
+                )
+            )
+        return ft.Row(row_controls, vertical_alignment=ft.CrossAxisAlignment.CENTER)
+
+    def on_inspector(self, _e=None) -> None:
+        """«Инспектор»: проверка документа/чек-листа на недействующие нормы."""
+        text_field = ft.TextField(
+            label="Текст документа (чек-лист, письмо, раздел ПД)",
+            hint_text="Вставьте текст или загрузите файл .txt / .md",
+            multiline=True,
+            min_lines=5,
+            max_lines=9,
+        )
+        summary_text = ft.Text("", size=13, weight=ft.FontWeight.BOLD, visible=False)
+        result_col = ft.Column(
+            [], spacing=10, scroll=ft.ScrollMode.AUTO, height=300, visible=False
+        )
+        self._audit_last_report = None
+        self._audit_last_name = "документ"
+
+        def rerun(_e=None):
+            do_audit(refresh_only=True)
+
+        async def check_online(code: str) -> None:
+            _snack(self.page, f"Проверяем {code} в реестрах…")
+            try:
+                from normai.status import check_status
+                from normai.db import set_document_status, upsert_document
+
+                result = await asyncio.wait_for(
+                    asyncio.to_thread(check_status, code), timeout=60
+                )
+                first = (result.get("results") or [None])[0]
+                if not first:
+                    msg = f"{code}: в реестрах не найдено"
+                    if result.get("error"):
+                        msg += f" ({result['error']})"
+                    _snack(self.page, msg, ok=False)
+                    return
+                row = self.conn.execute(
+                    "SELECT id FROM documents WHERE code = ?", (code,)
+                ).fetchone()
+                doc_id = (
+                    row["id"]
+                    if row
+                    else upsert_document(
+                        self.conn,
+                        {
+                            "code": code,
+                            "code_key": code.lower(),
+                            "title": code,
+                            "kind": "other",
+                            "status": first["status"],
+                            "status_source": first["source"],
+                            "status_checked": result["checked_at"],
+                            "source": "inspector",
+                        },
+                    )
+                )
+                set_document_status(
+                    self.conn, doc_id, first["status"], first["source"],
+                    result["checked_at"],
+                )
+                _snack(
+                    self.page,
+                    f"{code}: {first['status_label']} ({first['source']})",
+                    ok=first["status"] == "active",
+                )
+                rerun()
+            except Exception as exc:  # noqa: BLE001
+                _log_error("inspector/check_online", exc)
+                _snack(self.page, f"Проверка не удалась: {exc}", ok=False)
+
+        def do_audit(_e=None, refresh_only: bool = False) -> None:
+            content = text_field.value or ""
+            if not content.strip():
+                if not refresh_only:
+                    _snack(self.page, "Вставьте текст или загрузите файл", ok=False)
+                return
+            from normai.inspector import audit_document
+
+            self._audit_last_report = audit_document(self.conn, content)
+            c = self._audit_last_report.counts
+            summary_text.value = (
+                f"Ссылок на НТД: {len(self._audit_last_report.refs)} · "
+                f"действуют: {c.get('active', 0)} · ОТМЕНЁН: {c.get('cancelled', 0)} · "
+                f"не проверено: {c.get('unknown', 0)} · нет в базе: {c.get('not_in_db', 0)}"
+            )
+            summary_text.visible = True
+            refs = self._audit_last_report.refs
+            if not refs:
+                result_col.controls = [
+                    ft.Text(
+                        "Ссылки на нормативные документы не найдены.",
+                        size=13, color=ft.Colors.GREY_700,
+                    )
+                ]
+            else:
+                refs_sorted = sorted(refs, key=lambda r: r.status != "active")
+                result_col.controls = [
+                    self._audit_row(r, lambda code: check_online(code))
+                    for r in refs_sorted
+                ]
+            result_col.visible = True
+            try:
+                self.page.update()
+            except Exception:  # noqa: BLE001
+                dlg.update()
+
+        def pick_result(e) -> None:
+            try:
+                f = (e.files or [None])[0]
+                if not f or not f.path:
+                    return
+                content = open(f.path, encoding="utf-8", errors="ignore").read()
+                text_field.value = content[:200000]
+                self._audit_last_name = f.name or "документ"
+                self.page.update()
+                do_audit()
+            except Exception as exc:  # noqa: BLE001
+                _log_error("inspector/pick", exc)
+                _snack(self.page, "Не удалось прочитать файл", ok=False)
+
+        if not getattr(self, "audit_picker", None):
+            self.audit_picker = ft.FilePicker(on_result=pick_result)
+            self.page.overlay.append(self.audit_picker)
+            try:
+                self.page.update()
+            except Exception:  # noqa: BLE001
+                pass
+
+        def save_report(_e=None) -> None:
+            if self._audit_last_report is None:
+                _snack(self.page, "Сначала выполните проверку", ok=False)
+                return
+            from normai.inspector import build_report_text
+
+            name = time.strftime("audit_%Y%m%d_%H%M%S.md")
+            path = config.DATA_DIR / name
+            path.write_text(
+                build_report_text(self._audit_last_report, self._audit_last_name),
+                encoding="utf-8",
+            )
+            _snack(self.page, f"Отчёт сохранён: {path}", ok=True)
+
+        dlg = ft.AlertDialog(
+            title=ft.Text("Проверка документа на недействующие нормы"),
+            content=ft.Container(
+                width=680,
+                content=ft.Column(
+                    [
+                        ft.Text(
+                            "Вставьте текст (или загрузите .txt/.md) — программа найдёт "
+                            "все ссылки на СП, ГОСТ, СНиП и покажет их статус из базы.",
+                            size=13,
+                            color=ft.Colors.GREY_700,
+                        ),
+                        text_field,
+                        ft.Row(
+                            [
+                                ft.Button(
+                                    content="Проверить",
+                                    icon=ft.Icons.PLAY_ARROW,
+                                    on_click=do_audit,
+                                ),
+                                ft.Button(
+                                    content="Загрузить файл…",
+                                    icon=ft.Icons.UPLOAD_FILE,
+                                    on_click=lambda e: self.audit_picker.pick_files(
+                                        dialog_title="Выберите документ",
+                                        allowed_extensions=["txt", "md"],
+                                    ),
+                                ),
+                                ft.Button(
+                                    content="Сохранить отчёт",
+                                    icon=ft.Icons.SAVE,
+                                    on_click=save_report,
+                                ),
+                            ],
+                            wrap=True,
+                        ),
+                        summary_text,
+                        result_col,
+                    ],
+                    spacing=12,
+                    tight=True,
+                ),
+            ),
+            actions=[
+                ft.Button(content="Закрыть", on_click=lambda e: _close_dialog(self.page, dlg)),
+            ],
+        )
+        try:
+            _dialog(self.page, dlg)
+        except Exception as exc:  # noqa: BLE001
+            _log_error("on_inspector", exc)
 
     def on_settings(self, _e) -> None:
         settings = config.load_settings()
