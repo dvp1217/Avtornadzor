@@ -239,6 +239,24 @@ def write_update_script(pid: int, app_dir, staging_dir, exe_name: str) -> str:
     )
 
 
+def _is_bundled_app() -> bool:
+    """Запущена ли собранная программа (не из исходников).
+
+    ``sys.frozen`` ставит только PyInstaller. Сборки Flet (serious_python)
+    перенаправляют ``sys.executable`` на exe приложения (iinzhener.exe),
+    поэтому в dev-режиме исполняемым файлом является python — на этом и
+    различаем (см. также config._exe_data_dir).
+    """
+    if getattr(sys, "frozen", False):
+        return True
+    exe = sys.executable or ""
+    name = exe.replace("\\", "/").rstrip("/").split("/")[-1].lower()
+    if not name or name.endswith(".py"):
+        return False
+    # python.exe / python3.exe / python3.11.exe / pythonw.exe → dev-запуск
+    return not name.startswith("python")
+
+
 def prepare_windows_update(zip_path, app_dir=None, pid: Optional[int] = None):
     """Распаковывает архив обновления и готовит скрипт замены с перезапуском.
 
@@ -248,7 +266,9 @@ def prepare_windows_update(zip_path, app_dir=None, pid: Optional[int] = None):
     from pathlib import Path
 
     if app_dir is None:
-        if getattr(sys, "frozen", False):
+        if _is_bundled_app():
+            # Flet-сборка: exe приложения лежит в каталоге программы,
+            # рядом же — data/ пользователя
             app_dir = Path(sys.executable).parent
         else:
             raise UpdaterError(
