@@ -25,6 +25,7 @@ import argparse
 import json
 import os
 import sys
+import time
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -97,7 +98,20 @@ def _import_full_text_keep_existing(conn, url: str, fallback_code: str) -> dict:
     except ImportError:  # pragma: no cover
         _code_from_title = None
 
-    resp = norm_fetch.get(url)
+    resp = None
+    last_exc: Exception | None = None
+    for attempt in (1, 2, 3):  # meganorm душит частые запросы — ретраи обязательны
+        try:
+            resp = norm_fetch.get(url)
+            resp.raise_for_status()
+            break
+        except Exception as exc:  # noqa: BLE001
+            last_exc = exc
+            resp = None
+            if attempt < 3:
+                time.sleep(5 * attempt)
+    if resp is None:
+        raise last_exc if last_exc else RuntimeError(f"fetch failed: {url}")
     html = resp.text
     title = title_from_html(html)
     code = designation_from_title(title)
@@ -218,6 +232,8 @@ def main() -> int:
         # ВАЖНО: импорт БЕЗ удаления существующих пунктов — корпусные
         # приложения А.1/А.3 обязаны выжить, полный текст только добавляет
         # разделы и приложения (дубликаты путей чистятся ниже).
+        fulltext_counts: dict[str, int] = {}
+        fulltext_errors: dict[str, str] = {}
         for pack_name, pack in packs.items():
             force = FORCE_FULL_IMPORT.get(pack_name, [])
             for code in force:
@@ -229,6 +245,7 @@ def main() -> int:
                     continue
                 try:
                     res = _import_full_text_keep_existing(conn, meta["url"], code)
+                    fulltext_counts[code] = res["clauses"]
                     _log(
                         f"Полный текст: {code} — +{res['clauses']} пунктов "
                         f"(как «{res['code']}»)"
@@ -241,7 +258,10 @@ def main() -> int:
                         )
                 except Exception as exc:  # noqa: BLE001 — один документ не рвёт сборку
                     conn.rollback()
+                    fulltext_errors[code] = str(exc)[:200]
                     _log(f"ОШИБКА полного текста {code}: {exc}")
+                finally:
+                    time.sleep(2)  # пауза между документами — бережём источник
 
         # дедупликация: один пункт на (документ, путь) — приоритет у
         # первого вхождения (корпусных пунктов); лишние строки и их FTS
@@ -282,6 +302,8 @@ def main() -> int:
         "appendix_clauses": appendices,
         "sp124_appendices": sp124_appendix,
         "pue_clauses": pue_clauses,
+        "fulltext": fulltext_counts,
+        "fulltext_errors": fulltext_errors,
         "size_mb": round(db_path.stat().st_size / (1024 * 1024), 1),
     }
     print("SUMMARY " + json.dumps(summary, ensure_ascii=False), flush=True)
