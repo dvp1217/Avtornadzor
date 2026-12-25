@@ -47,6 +47,66 @@ def _log(msg: str) -> None:
     print(msg, flush=True)
 
 
+def _import_full_text_keep_existing(conn, url: str, fallback_code: str) -> dict:
+    """Импорт полного текста БЕЗ удаления существующих пунктов документа.
+
+    ВАЖНО: upsert_document при повторном импорте СТИРАЕТ все пункты
+    документа (_drop_clauses) — это убивало корпусные приложения А.1/А.3.
+    Здесь разбор страницы выполняется вручную (как в meganorm/cntd), а
+    вставка — только добавление: недостающие разделы и приложения
+    добавляются, существующие пункты остаются (дубликаты чистим позже).
+    """
+    from normai.ingest import fetch as norm_fetch
+    from normai.ingest.html_doc import (
+        designation_from_title,
+        soup_text,
+        title_from_html,
+    )
+    from normai.ingest.plain import split_clauses
+    from normai.db import insert_clauses, upsert_document
+    from normai.search.tokenizer import detect_kind, normalize_code
+
+    try:  # meganorm умеет выделять обозначение из «шумных» заголовков
+        from normai.ingest.meganorm import _code_from_title
+    except ImportError:  # pragma: no cover
+        _code_from_title = None
+
+    resp = norm_fetch.get(url)
+    html = resp.text
+    title = title_from_html(html)
+    code = designation_from_title(title)
+    if not code and _code_from_title is not None:
+        code = _code_from_title(title)
+    if not code:
+        import re as _re
+
+        m = _re.search(r"([А-ЯЁ][а-яё]+\s+[\d./]+[-–]\d{2,4})", title or "")
+        code = m.group(1) if m else fallback_code
+
+    clauses = split_clauses(soup_text(html))
+    row = conn.execute(
+        "SELECT id FROM documents WHERE code = ?", (code,)
+    ).fetchone()
+    if row:
+        doc_id = row["id"]  # существующий документ — пункты НЕ трогаем
+    else:
+        doc_id = upsert_document(
+            conn,
+            {  # новый документ — upsert не удаляет (existing is None)
+                "code": code,
+                "code_key": normalize_code(code),
+                "title": title or code,
+                "kind": detect_kind(code),
+                "status": "unknown",
+                "source": "full-text-ci",
+                "source_url": url,
+            },
+        )
+    n = insert_clauses(conn, doc_id, code, clauses)
+    conn.commit()
+    return {"code": code, "clauses": n, "doc_id": doc_id, "url": url}
+
+
 def main() -> int:
     ap = argparse.ArgumentParser()
     ap.add_argument("--data-dir", default=str(ROOT / "data"))
@@ -114,13 +174,9 @@ def main() -> int:
 
     # --- 3) полные тексты приоритетных документов -------------------------
     if not args.no_fetch:
-        from normai.ingest.cntd import import_document_url as import_cntd
-        from normai.ingest.meganorm import import_document_url as import_meganorm
-
-        # ВАЖНО: корпусные пункты НЕ удаляем — они гарантируют приложения
-        # (разметка полных текстов может дать приложения в другом виде).
-        # Полные тексты добавляют недостающие разделы/приложения поверх;
-        # дубликаты путей чистятся после всех импортов.
+        # ВАЖНО: импорт БЕЗ удаления существующих пунктов — корпусные
+        # приложения А.1/А.3 обязаны выжить, полный текст только добавляет
+        # разделы и приложения (дубликаты путей чистятся ниже).
         force = FORCE_FULL_IMPORT_TEPL if args.pack == "tepl_seti" else []
         for code in force:
             meta = next(
@@ -130,10 +186,11 @@ def main() -> int:
                 _log(f"Полный текст: {code} — нет URL в реестре, пропускаю")
                 continue
             try:
-                url = meta["url"]
-                imp = import_cntd if "docs.cntd.ru" in url else import_meganorm
-                res = imp(conn, url)
-                _log(f"Полный текст: {code} — {res['clauses']} пунктов")
+                res = _import_full_text_keep_existing(conn, meta["url"], code)
+                _log(
+                    f"Полный текст: {code} — +{res['clauses']} пунктов "
+                    f"(как «{res['code']}»)"
+                )
             except Exception as exc:  # noqa: BLE001 — один документ не рвёт сборку
                 conn.rollback()
                 _log(f"ОШИБКА полного текста {code}: {exc}")
