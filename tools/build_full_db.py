@@ -117,6 +117,10 @@ def main() -> int:
         from normai.ingest.cntd import import_document_url as import_cntd
         from normai.ingest.meganorm import import_document_url as import_meganorm
 
+        # ВАЖНО: корпусные пункты НЕ удаляем — они гарантируют приложения
+        # (разметка полных текстов может дать приложения в другом виде).
+        # Полные тексты добавляют недостающие разделы/приложения поверх;
+        # дубликаты путей чистятся после всех импортов.
         force = FORCE_FULL_IMPORT_TEPL if args.pack == "tepl_seti" else []
         for code in force:
             meta = next(
@@ -125,26 +129,26 @@ def main() -> int:
             if not meta or not meta.get("url"):
                 _log(f"Полный текст: {code} — нет URL в реестре, пропускаю")
                 continue
-            row = conn.execute(
-                "SELECT id FROM documents WHERE code = ?", (code,)
-            ).fetchone()
-            if row:
-                # заменяем корпусный набор пунктов полным текстом документа:
-                # иначе INSERT OR REPLACE по (doc_id, path, seq) оставит
-                # дубликаты со старыми seq
-                conn.execute("DELETE FROM clauses WHERE doc_id = ?", (row["id"],))
-                conn.execute(
-                    "DELETE FROM clauses_fts WHERE clause_id NOT IN "
-                    "(SELECT id FROM clauses)"
-                )
             try:
                 url = meta["url"]
                 imp = import_cntd if "docs.cntd.ru" in url else import_meganorm
                 res = imp(conn, url)
                 _log(f"Полный текст: {code} — {res['clauses']} пунктов")
-            except Exception as exc:  # noqa: BLE001 — корпусные пункты остались
+            except Exception as exc:  # noqa: BLE001 — один документ не рвёт сборку
                 conn.rollback()
                 _log(f"ОШИБКА полного текста {code}: {exc}")
+
+        # дедупликация: один пункт на (документ, путь) — приоритет у
+        # первого вхождения (корпусных пунктов); лишние строки и их FTS
+        conn.commit()
+        conn.execute(
+            "DELETE FROM clauses WHERE id NOT IN "
+            "(SELECT MIN(id) FROM clauses GROUP BY doc_id, path)"
+        )
+        conn.execute(
+            "DELETE FROM clauses_fts WHERE clause_id NOT IN (SELECT id FROM clauses)"
+        )
+        conn.commit()
 
     # --- 4) проверка -------------------------------------------------------
     from normai.search.tokenizer import detect_kind  # noqa: F401 (прогрев)
@@ -159,7 +163,8 @@ def main() -> int:
     ).fetchone()[0]
     sp124_appendix = conn.execute(
         "SELECT COUNT(*) FROM clauses c JOIN documents d ON d.id = c.doc_id "
-        "WHERE d.code LIKE '%124.13330%' AND (c.path LIKE 'А.%' OR c.path LIKE 'Б.%')"
+        "WHERE d.code LIKE '%124.13330%' AND (c.path LIKE 'А.%' OR c.path LIKE 'Б.%' "
+        "OR lower(substr(c.text,1,8)) LIKE 'таблица%')"
     ).fetchone()[0]
     summary = {
         "db": str(db_path),
