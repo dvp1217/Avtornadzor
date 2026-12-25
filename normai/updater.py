@@ -212,7 +212,18 @@ def _safe_extract(zip_path, dest) -> None:
 
 
 def write_update_script(pid: int, app_dir, staging_dir, exe_name: str) -> str:
-    """CMD-скрипт замены: дождаться выхода программы, скопировать, запустить."""
+    """CMD-скрипт замены: дождаться выхода программы, скопировать, запустить.
+
+    Особенности (по итогам эксплуатации):
+      * запуск приложения выполняется после ``cd /d %APP%`` — рабочим
+        каталогом становится каталог программы. Иначе (cmd мог стартовать
+        из data/updates) Flet-сборка на некоторых машинах показывала
+        белый экран: Python-платформа ищет payload относительно cwd;
+      * самоудаление скрипта — трюком ``(goto) 2>nul & del``: обычный
+        ``del "%~f0"`` в конце давал в окне ошибку «The batch file cannot
+        be found» (cmd продолжал читать уже удалённый файл);
+      * ход обновления пишется в data/update.log — диагностика после факта.
+    """
     return (
         "\r\n".join(
             [
@@ -223,16 +234,21 @@ def write_update_script(pid: int, app_dir, staging_dir, exe_name: str) -> str:
                 f'set "APP={app_dir}"',
                 f'set "STG={staging_dir}"',
                 f'set "EXE={exe_name}"',
+                '>> "%APP%\\data\\update.log" echo [%DATE% %TIME%] update from %STG%',
                 ":wait",
                 'tasklist /FI "PID eq %PID%" /NH 2>nul | findstr /c:"%PID%" >nul',
                 "if not errorlevel 1 (",
                 "  timeout /t 1 /nobreak >nul",
                 "  goto :wait",
                 ")",
+                '>> "%APP%\\data\\update.log" echo app exited, copying',
                 'xcopy /s /e /y /q "%STG%\\*" "%APP%\\" >nul',
-                'start "" "%APP%\\%EXE%"',
+                'if errorlevel 1 >> "%APP%\\data\\update.log" echo XCOPY FAILED',
+                'cd /d "%APP%"',
+                '>> "%APP%\\data\\update.log" echo restart %EXE%',
+                'start "" /D "%APP%" "%EXE%"',
                 'rd /s /q "%STG%"',
-                'del "%~f0"',
+                '(goto) 2>nul & del "%~f0"',
             ]
         )
         + "\r\n"
@@ -527,6 +543,9 @@ def auto_install_app_update(
     import subprocess
     import sys
 
+    # окно cmd при тихой установке не показываем
+    create_no_window = 0x08000000 if sys.platform == "win32" else 0
+
     check = check or check_app_version
     download = download or download_app_update
     prepare = prepare or prepare_windows_update
@@ -556,7 +575,7 @@ def auto_install_app_update(
         )
         say("Готовлю замену файлов…")
         cmd = prepare(zip_path, app_dir=app_dir, pid=pid)
-        subprocess.Popen(["cmd", "/c", str(cmd)])
+        subprocess.Popen(["cmd", "/c", str(cmd)], creationflags=create_no_window)
         say("Обновление будет установлено при выходе из программы.")
         return {"action": "installed", "version": v["latest"], "error": None}
     except Exception as exc:  # noqa: BLE001 — при сбое остаётся ручная установка
