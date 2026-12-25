@@ -1041,6 +1041,15 @@ class App:
                 url = f"https://github.com/{repo}/releases"
         if not msg:
             return
+        # Тихая установка обновления (настройка «устанавливать обновления
+        # автоматически», выключена по умолчанию): Windows, есть ассет.
+        if (
+            can_install
+            and config.load_settings().get("auto_install_updates", False)
+            and not config.load_settings().get("offline_mode", False)
+        ):
+            self._auto_install_bg()
+            return
         try:
             row = self.update_banner.content
             row.controls = [
@@ -1143,6 +1152,49 @@ class App:
         except Exception:  # noqa: BLE001
             pass
 
+    def _auto_install_bg(self) -> None:
+        """Тихая установка обновления (вызывается из фонового потока проверки).
+
+        Скачивает сборку, готовит сценарий замены и запускает его; показывает
+        баннер и завершает программу — сценарий подменяет файлы и
+        перезапускает. При любом сбое остаётся обычный баннер с кнопкой
+        «Обновить» (выполняется до его показа).
+        """
+        import os as _os
+        import time as _time
+
+        try:
+            from normai.updater import auto_install_app_update
+
+            res = auto_install_app_update(
+                progress=lambda m: self._set_status(m),
+            )
+        except Exception as exc:  # noqa: BLE001
+            _log_error("auto_install", exc)
+            return
+        if res.get("action") != "installed":
+            if res.get("error"):
+                _log_error("auto_install", RuntimeError(res["error"]))
+            return
+        try:
+            row = self.update_banner.content
+            row.controls = [
+                ft.Icon(ft.Icons.SYSTEM_UPDATE, color=ft.Colors.BLUE_800),
+                ft.Text(
+                    f"Обновление до {res['version']} устанавливается — "
+                    "программа сейчас перезапустится. Настройки сохранятся.",
+                    size=13,
+                    color=ft.Colors.BLUE_900,
+                    expand=True,
+                ),
+            ]
+            self.update_banner.visible = True
+            self.page.update()
+        except Exception:  # noqa: BLE001
+            pass
+        _time.sleep(4)
+        _os._exit(0)  # noqa: PLW1509 — сценарий обновления ждёт завершения
+
     async def _update_from_settings(self, dlg) -> None:
         try:
             _close_dialog(self.page, dlg)
@@ -1241,6 +1293,10 @@ class App:
             label="Автообновление: проверять новую версию при запуске",
             value=settings.get("auto_update_check", True),
         )
+        self.auto_install_switch = ft.Switch(
+            label="Устанавливать обновления автоматически (без подтверждения)",
+            value=settings.get("auto_install_updates", False),
+        )
         dlg = ft.AlertDialog(
             title=ft.Text("Настройки"),
             content=ft.Container(
@@ -1258,6 +1314,7 @@ class App:
                         self.model_field,
                         self.status_switch,
                         self.auto_update_switch,
+                        self.auto_install_switch,
                         ft.Divider(height=1),
                         ft.Row(
                             [
@@ -1384,6 +1441,7 @@ class App:
         settings["llm_model"] = self.model_field.value.strip()
         settings["status_check_enabled"] = bool(self.status_switch.value)
         settings["auto_update_check"] = bool(self.auto_update_switch.value)
+        settings["auto_install_updates"] = bool(self.auto_install_switch.value)
         config.save_settings(settings)
         _close_dialog(self.page, dlg)
         _snack(self.page, "Настройки сохранены")

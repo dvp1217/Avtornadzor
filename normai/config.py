@@ -14,7 +14,7 @@ import tempfile
 from pathlib import Path
 
 APP_NAME = "ИИ инженер"
-VERSION = "1.1"
+VERSION = "1.2"
 
 # Корень проекта (каталог, в котором лежит папка normai/).
 # В собранной версии (EXE/APK) это каталог внутри сборки.
@@ -175,6 +175,9 @@ DEFAULT_SETTINGS: dict = {
     "offline_mode": False,
     # Автообновление: проверка новой версии приложения при запуске
     "auto_update_check": True,
+    # Тихая установка обновлений программы (Windows, без подтверждения).
+    # Выключено по умолчанию — включать осознанно.
+    "auto_install_updates": False,
     "update_repo": "dvp1217/Avtornadzor",
     # Активная тема поиска (tepl_seti / energo / pozh / stroit / None)
     "active_topic": None,

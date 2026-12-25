@@ -1,15 +1,16 @@
 name: build-release
 
 # Сборка EXE (Windows) и APK (Android) силами GitHub и прикрепление к релизу.
+# Порядок: build-db (полная база с приложениями) -> сборки -> релиз.
 # Запуск: вручную (workflow_dispatch с указанием тега) или на push тега v*.
 
 on:
   workflow_dispatch:
     inputs:
       tag:
-        description: "Тег релиза для загрузки ассетов (например v1.1)"
+        description: "Тег релиза для загрузки ассетов (например v1.2)"
         required: false
-        default: "v1.1"
+        default: "v1.2"
   push:
     tags:
       - "v*"
@@ -20,9 +21,57 @@ permissions:
 env:
   TAG: ${{ inputs.tag || github.ref_name }}
   FLET_CLI: "1.1.4"
+  # релиз, откуда берётся база-основа (реестр документов + статусы)
+  BASE_RELEASE: v1.1
 
 jobs:
+  build-db:
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+
+      - name: Зависимости
+        run: |
+          pip install --upgrade pip
+          pip install -r requirements.txt
+
+      - name: База-основа из релиза ${{ env.BASE_RELEASE }}
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh release download "$BASE_RELEASE" --repo ${{ github.repository }} --pattern normai.db --dir data --clobber
+
+      - name: Полные тексты с приложениями (meganorm / cntd)
+        run: |
+          python tools/build_full_db.py --data-dir data --pack tepl_seti --out normai.db
+
+      - name: Проверка базы
+        run: |
+          python - <<'PY'
+          import sqlite3
+          conn = sqlite3.connect("data/normai.db")
+          docs = conn.execute("SELECT COUNT(*) FROM documents").fetchone()[0]
+          clauses = conn.execute("SELECT COUNT(*) FROM clauses").fetchone()[0]
+          app = conn.execute(
+              "SELECT COUNT(*) FROM clauses WHERE path LIKE 'А.%' OR path LIKE 'Б.%'"
+              " OR lower(substr(text,1,8)) LIKE 'таблица%'"
+          ).fetchone()[0]
+          print(f"Документов: {docs}, пунктов: {clauses}, пунктов-приложений: {app}")
+          assert clauses > 0, "база пустая"
+          PY
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: normai-db
+          path: data/normai.db
+          if-no-files-found: error
+
   build-windows:
+    needs: build-db
     runs-on: windows-latest
     timeout-minutes: 90
     steps:
@@ -43,11 +92,11 @@ jobs:
           pip install --upgrade pip
           pip install -r requirements.txt "flet-cli==$env:FLET_CLI"
 
-      - name: База normai.db в data/ (из релиза v1.0.10)
-        env:
-          GH_TOKEN: ${{ github.token }}
-        shell: pwsh
-        run: gh release download v1.0.10 --repo ${{ github.repository }} --pattern normai.db --dir data --clobber
+      - name: Полная база normai.db в data/ (из job build-db)
+        uses: actions/download-artifact@v4
+        with:
+          name: normai-db
+          path: data
 
       - name: Сборка Windows
         run: flet build windows --yes
@@ -69,6 +118,7 @@ jobs:
           if-no-files-found: error
 
   build-android:
+    needs: build-db
     runs-on: ubuntu-latest
     timeout-minutes: 120
     steps:
@@ -97,10 +147,11 @@ jobs:
           pip install --upgrade pip
           pip install -r requirements.txt "flet-cli==$FLET_CLI"
 
-      - name: База normai.db в data/ (из релиза v1.0.10)
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: gh release download v1.0.10 --repo ${{ github.repository }} --pattern normai.db --dir data --clobber
+      - name: Полная база normai.db в data/ (из job build-db)
+        uses: actions/download-artifact@v4
+        with:
+          name: normai-db
+          path: data
 
       - name: Сборка APK
         run: flet build apk --yes
@@ -120,7 +171,7 @@ jobs:
           if-no-files-found: error
 
   release:
-    needs: [build-windows, build-android]
+    needs: [build-db, build-windows, build-android]
     runs-on: ubuntu-latest
     steps:
       - uses: actions/download-artifact@v4
@@ -133,10 +184,10 @@ jobs:
           name: android-apk
           path: dist
 
-      - name: normai.db из релиза v1.0.10
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: gh release download v1.0.10 --repo ${{ github.repository }} --pattern normai.db --dir dist --clobber
+      - uses: actions/download-artifact@v4
+        with:
+          name: normai-db
+          path: dist
 
       - name: Прикрепить ассеты к релизу
         env:
