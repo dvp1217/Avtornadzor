@@ -150,3 +150,66 @@ def test_dialog_fallback_overlay(app):
 
     dlg = page.overlay.append.call_args[0][0]
     app_main._close_dialog(page, dlg)  # закрытие не должно бросать
+
+
+def test_audit_picker_is_service_not_overlay():
+    """v1.6.1: FilePicker — Service; в overlay ему не место (Unknown control)."""
+    import inspect
+
+    from app import main as app_main
+
+    src = inspect.getsource(app_main.App._build_page)
+    assert "overlay.append(self.audit_picker)" not in src
+    assert "register_service" in src
+    # в flet 1.x pick_files — async: обработчик обязан его awaited-ить
+    assert inspect.iscoroutinefunction(app_main.App._pick_audit_file)
+    pick_src = inspect.getsource(app_main.App._pick_audit_file)
+    assert "await self.audit_picker.pick_files" in pick_src
+
+
+def test_pick_audit_file_loads_content_and_runs_audit(app):
+    """Файл из диалога попадает в поле и запускает проверку."""
+    import asyncio
+
+    application, page = app
+    application.on_inspector()
+    assert application._audit_text_field is not None
+    called = []
+    application._audit_after_load = lambda: called.append(1)
+
+    class FakeFile:
+        bytes = "СП 124.13330.2012, п. 9.6: расстояние до здания".encode("utf-8")
+        path = None  # Android: путь может быть недоступен
+        name = "checklist.txt"
+
+    async def fake_pick_files(**kwargs):
+        assert kwargs.get("with_data") is True
+        return [FakeFile()]
+
+    application.audit_picker = MagicMock()
+    application.audit_picker.pick_files = fake_pick_files
+
+    asyncio.run(application._pick_audit_file())
+    assert "СП 124.13330.2012" in application._audit_text_field.value
+    assert application._audit_last_name == "checklist.txt"
+    assert called, "автопроверка после загрузки файла не запустилась"
+
+
+def test_pick_audit_file_cancelled(app):
+    """Отмена диалога не трогает поле и не запускает проверку."""
+    import asyncio
+
+    application, page = app
+    application.on_inspector()
+    called = []
+    application._audit_after_load = lambda: called.append(1)
+
+    async def fake_pick_files(**kwargs):
+        return []
+
+    application.audit_picker = MagicMock()
+    application.audit_picker.pick_files = fake_pick_files
+
+    asyncio.run(application._pick_audit_file())
+    assert not called
+    assert application._audit_last_name == "документ"

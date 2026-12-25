@@ -454,10 +454,20 @@ class App:
             ),
         )
 
-        # FilePicker обязан быть в overlay ДО первого page.add — тогда
-        # клиент знает элемент при открытии диалога «Загрузить файл…».
+        # FilePicker — Service (flet 1.x): при создании в контексте страницы
+        # он САМ регистрируется (page._services.register_service) и уходит
+        # клиенту вместе с первой страницей. В page.overlay его класть НЕЛЬЗЯ:
+        # клиент пытается смонтировать сервис как виджет и показывает красный
+        # баннер «Unknown control; FilePicker».
         self.audit_picker = ft.FilePicker(on_result=self._audit_pick_result)
-        page.overlay.append(self.audit_picker)
+        try:
+            registered = any(
+                s is self.audit_picker for s in page._services._services
+            )
+        except Exception:  # noqa: BLE001 — тестовый/stub-каталог страницы
+            registered = True
+        if not registered:
+            page._services.register_service(self.audit_picker)
         page.add(
             ft.Column(
                 [top, body, footer],
@@ -1418,13 +1428,48 @@ class App:
             )
         return ft.Row(row_controls, vertical_alignment=ft.CrossAxisAlignment.CENTER)
 
-    def _pick_audit_file(self) -> None:
-        """«Загрузить файл…»: FilePicker зарегистрирован при сборке страницы."""
+    async def _pick_audit_file(self, _e=None) -> None:
+        """«Загрузить файл…»: нативный диалог через FilePicker-сервис.
+
+        В flet 1.x pick_files — async и ВОЗВРАЩАЕТ файлы напрямую
+        (FilePickerResultEvent при этом не эмитится). Синхронный вызов
+        создавал coroutine, который никто не запускал, — поэтому кнопка
+        «ничего не делала». with_data=True — на Android путь файла может
+        быть недоступен, содержимое приходит байтами.
+        """
         try:
-            self.audit_picker.pick_files(
+            files = await self.audit_picker.pick_files(
                 dialog_title="Выберите документ (txt/md)",
+                file_type=ft.FilePickerFileType.CUSTOM,
                 allowed_extensions=["txt", "md"],
+                allow_multiple=False,
+                with_data=True,
             )
+            if not files:
+                return  # пользователь отменил выбор
+            f = files[0]
+            if f.bytes is not None:
+                content = f.bytes.decode("utf-8", errors="ignore")
+            elif f.path:
+                with open(f.path, encoding="utf-8", errors="ignore") as fh:
+                    content = fh.read()
+            else:
+                _log_error(
+                    "inspector/pick",
+                    RuntimeError("ни bytes, ни path не возвращены"),
+                )
+                _snack(
+                    self.page,
+                    "Файл не прочитан — вставьте текст в поле вручную",
+                    ok=False,
+                )
+                return
+            if self._audit_text_field is not None:
+                self._audit_text_field.value = content[:200000]
+            self._audit_last_name = f.name or "документ"
+            self.page.update()
+            if self._audit_after_load is not None:
+                self._audit_after_load()
         except Exception as exc:  # noqa: BLE001
             _log_error("inspector/pick_files", exc)
             _snack(
