@@ -48,6 +48,7 @@ FORCE_FULL_IMPORT = {
     ],
     "energo": [
         "ПУЭ 7",                        # Правила устройства электроустановок, 7-е изд.
+        "ПУЭ 6",                        # Правила устройства электроустановок, 6-е изд. (гл. 2.5 и др.)
         "СП 76.13330.2016",             # электроустановки зданий и помещений
         "СП 256.1325800.2016",          # электроустановки жилых/общественных зданий
         "СП 423.1325800.2018",          # заземление и защита от молнии
@@ -62,11 +63,32 @@ FORCE_FULL_IMPORT = {
 }
 
 # Объём полных текстов, ниже которого сборка кричит в лог (не роняет CI,
-# но релиз надо проверять глазами): у ПУЭ 7 больше 1700 пунктов — если
-# импортировалось меньше 300, страница-источник, скорее всего, изменилась.
+# но релиз надо проверять глазами): у ПУЭ больше 2000 пунктов (оба
+# издания) — если импортировалось слишком мало, страница-источник,
+# скорее всего, изменилась или отдала заглушку.
 MIN_CLAUSES_WARNING = {
     "ПУЭ 7": 300,
+    "ПУЭ 6": 500,
     "СП 76.13330.2016": 150,
+}
+
+# Запасные источники полного текста: основной URL из реестра может
+# отдать заглушку (у ПУЭ «справочная информация» без текста) или
+# таймаутить (docs.cntd.ru). Кандидаты импортируются ВСЕ (вставка
+# add-only, дубликаты чистятся по (doc_id, path)).
+EXTRA_FULLTEXT_URLS = {
+    "ПУЭ 7": [
+        "https://meganorm.ru/Index2/1/4294849/4294849522.htm",
+    ],
+    "ПУЭ 6": [
+        "https://meganorm.ru/Index2/1/4294814/4294814088.htm",
+    ],
+    "СП 61.13330.2012": [
+        "https://meganorm.ru/mega_doc/norm/perechen/0/sp_61_13330_2012_svod_pravil_teplovaya_izolyatsiya.html",
+    ],
+    "ГОСТ 30732-2020": [
+        "https://meganorm.ru/Data2/1/4293719/4293719478.htm",
+    ],
 }
 
 
@@ -100,9 +122,9 @@ def _import_full_text_keep_existing(conn, url: str, fallback_code: str) -> dict:
 
     resp = None
     last_exc: Exception | None = None
-    for attempt in (1, 2, 3):  # meganorm душит частые запросы — ретраи обязательны
+    for attempt in (1, 2, 3):  # meganorm/cntd душат частые запросы — ретраи обязательны
         try:
-            resp = norm_fetch.get(url)
+            resp = norm_fetch.get(url, timeout=60.0)
             resp.raise_for_status()
             break
         except Exception as exc:  # noqa: BLE001
@@ -123,15 +145,11 @@ def _import_full_text_keep_existing(conn, url: str, fallback_code: str) -> dict:
         m = _re.search(r"([А-ЯЁ][а-яё]+\s+[\d./]+[-–]\d{2,4})", title or "")
         code = m.group(1) if m else fallback_code
 
-    # Приоритет реестра: если код из заголовка страницы не совпал с кодом
-    # документа реестра (у ПУЭ 7 заголовок meganorm не содержит «ПУЭ 7»),
-    # привязываем пункты к документу реестра — иначе ИИ не найдёт текст.
-    if fallback_code and code != fallback_code:
-        frow = conn.execute(
-            "SELECT id FROM documents WHERE code = ?", (fallback_code,)
-        ).fetchone()
-        if frow:
-            code = fallback_code
+    # Приоритет реестра: привязываем пункты к документу реестра (у ПУЭ
+    # заголовок meganorm вообще не содержит «ПУЭ 7», у cntd — свои
+    # вариации). Если документа ещё нет, он будет создан с кодом реестра.
+    if fallback_code:
+        code = fallback_code
 
     clauses = split_clauses(soup_text(html))
     row = conn.execute(
@@ -284,6 +302,23 @@ def main() -> int:
                     _log(f"ОШИБКА полного текста {code}: {exc}")
                 finally:
                     time.sleep(2)  # пауза между документами — бережём источник
+
+                # Запасные источники: основной URL может отдать заглушку
+                # (0 пунктов) или таймаутить — пробуем альтернативы всегда.
+                for alt_url in EXTRA_FULLTEXT_URLS.get(code, []):
+                    try:
+                        res = _import_full_text_keep_existing(conn, alt_url, code)
+                        fulltext_counts[f"{code} (alt)"] = res["clauses"]
+                        _log(
+                            f"Полный текст (alt): {code} — +{res['clauses']} "
+                            f"пунктов из {alt_url}"
+                        )
+                    except Exception as exc:  # noqa: BLE001
+                        conn.rollback()
+                        fulltext_errors[f"{code} (alt)"] = str(exc)[:200]
+                        _log(f"ОШИБКА полного текста (alt) {code}: {exc}")
+                    finally:
+                        time.sleep(2)
 
         # дедупликация: один пункт на (документ, путь) — приоритет у
         # первого вхождения (корпусных пунктов); лишние строки и их FTS
