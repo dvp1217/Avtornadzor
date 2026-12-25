@@ -823,6 +823,41 @@ class App:
             ],
             spacing=10,
         )
+        # анти-выдумывание: ссылки на пункты, которых нет во фрагментах
+        bad_cites = getattr(result, "bad_citations", None)
+        if bad_cites:
+            self.answer_card.content.controls.append(
+                ft.Container(
+                    content=ft.Row(
+                        [
+                            ft.Icon(
+                                ft.Icons.WARNING_AMBER_ROUNDED,
+                                color=ft.Colors.AMBER_800,
+                            ),
+                            ft.Text(
+                                "В ответе есть ссылки на пункты, которых нет "
+                                "среди найденных фрагментов: "
+                                + ", ".join(bad_cites)
+                                + ". Возможная ошибка модели — сверяйте с "
+                                "текстами пунктов ниже или нажмите «Повторить».",
+                                size=12,
+                                color=ft.Colors.AMBER_900,
+                                expand=True,
+                            ),
+                        ],
+                        wrap=True,
+                    ),
+                    padding=8,
+                    border_radius=8,
+                    bgcolor=ft.Colors.AMBER_50,
+                    border=ft.border.all(1, ft.Colors.AMBER),
+                )
+            )
+        llm_note = getattr(result, "llm_note", "")
+        if llm_note:
+            self.answer_card.content.controls.append(
+                ft.Text(llm_note, size=12, color=ft.Colors.GREY_700, selectable=True)
+            )
         if result.error:
             self.answer_card.content.controls.append(
                 ft.Text(f"⚠ {result.error}", size=12, color=ft.Colors.RED_700)
