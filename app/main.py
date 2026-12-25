@@ -193,6 +193,14 @@ class App:
         self.conn = connect()
         self.results: list = []
         self.last_query = ""
+        # FilePicker «Инспектора»: регистрируется в _build_page ДО page.add.
+        # Ленивое добавление в overlay из открытого диалога не синхронизируется
+        # с клиентом — пользователь получал «Unknown control; FilePicker».
+        self.audit_picker = None
+        self._audit_text_field = None
+        self._audit_after_load = None  # колбэк do_audit при открытом диалоге
+        self._audit_last_report = None
+        self._audit_last_name = "документ"
 
         # ---- виджеты ----
         self.search_field = ft.TextField(
@@ -446,6 +454,10 @@ class App:
             ),
         )
 
+        # FilePicker обязан быть в overlay ДО первого page.add — тогда
+        # клиент знает элемент при открытии диалога «Загрузить файл…».
+        self.audit_picker = ft.FilePicker(on_result=self._audit_pick_result)
+        page.overlay.append(self.audit_picker)
         page.add(
             ft.Column(
                 [top, body, footer],
@@ -1406,6 +1418,39 @@ class App:
             )
         return ft.Row(row_controls, vertical_alignment=ft.CrossAxisAlignment.CENTER)
 
+    def _pick_audit_file(self) -> None:
+        """«Загрузить файл…»: FilePicker зарегистрирован при сборке страницы."""
+        try:
+            self.audit_picker.pick_files(
+                dialog_title="Выберите документ (txt/md)",
+                allowed_extensions=["txt", "md"],
+            )
+        except Exception as exc:  # noqa: BLE001
+            _log_error("inspector/pick_files", exc)
+            _snack(
+                self.page,
+                "Диалог файлов недоступен — вставьте текст в поле вручную",
+                ok=False,
+            )
+
+    def _audit_pick_result(self, e) -> None:
+        """Результат FilePicker: файл → текстовое поле → автоматическая проверка."""
+        try:
+            f = (e.files or [None])[0]
+            if not f or not f.path:
+                return
+            with open(f.path, encoding="utf-8", errors="ignore") as fh:
+                content = fh.read()
+            if self._audit_text_field is not None:
+                self._audit_text_field.value = content[:200000]
+            self._audit_last_name = f.name or "документ"
+            self.page.update()
+            if self._audit_after_load is not None:
+                self._audit_after_load()
+        except Exception as exc:  # noqa: BLE001
+            _log_error("inspector/pick", exc)
+            _snack(self.page, "Не удалось прочитать файл", ok=False)
+
     def on_inspector(self, _e=None) -> None:
         """«Инспектор»: проверка документа/чек-листа на недействующие нормы."""
         text_field = ft.TextField(
@@ -1419,6 +1464,7 @@ class App:
         result_col = ft.Column(
             [], spacing=10, scroll=ft.ScrollMode.AUTO, height=300, visible=False
         )
+        self._audit_text_field = text_field
         self._audit_last_report = None
         self._audit_last_name = "документ"
 
@@ -1511,27 +1557,9 @@ class App:
             except Exception:  # noqa: BLE001
                 dlg.update()
 
-        def pick_result(e) -> None:
-            try:
-                f = (e.files or [None])[0]
-                if not f or not f.path:
-                    return
-                content = open(f.path, encoding="utf-8", errors="ignore").read()
-                text_field.value = content[:200000]
-                self._audit_last_name = f.name or "документ"
-                self.page.update()
-                do_audit()
-            except Exception as exc:  # noqa: BLE001
-                _log_error("inspector/pick", exc)
-                _snack(self.page, "Не удалось прочитать файл", ok=False)
-
-        if not getattr(self, "audit_picker", None):
-            self.audit_picker = ft.FilePicker(on_result=pick_result)
-            self.page.overlay.append(self.audit_picker)
-            try:
-                self.page.update()
-            except Exception:  # noqa: BLE001
-                pass
+        # Файл, выбранный в диалоге, обрабатывает метод _audit_pick_result —
+        # он пишет текст в поле и запускает проверку через _audit_after_load.
+        self._audit_after_load = do_audit
 
         def save_report(_e=None) -> None:
             if self._audit_last_report is None:
@@ -1570,10 +1598,7 @@ class App:
                                 ft.Button(
                                     content="Загрузить файл…",
                                     icon=ft.Icons.UPLOAD_FILE,
-                                    on_click=lambda e: self.audit_picker.pick_files(
-                                        dialog_title="Выберите документ",
-                                        allowed_extensions=["txt", "md"],
-                                    ),
+                                    on_click=lambda e: self._pick_audit_file(),
                                 ),
                                 ft.Button(
                                     content="Сохранить отчёт",

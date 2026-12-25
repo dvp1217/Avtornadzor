@@ -47,7 +47,7 @@ jobs:
 
       - name: Полные тексты с приложениями (meganorm / cntd)
         run: |
-          python tools/build_full_db.py --data-dir data --pack tepl_seti --out normai.db
+          python tools/build_full_db.py --data-dir data --pack tepl_seti,energo --out normai.db
 
       - name: Проверка базы
         run: |

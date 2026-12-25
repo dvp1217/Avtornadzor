@@ -14,8 +14,8 @@
 (шаги 1 и 3 пропускаются — работает импорт корпуса).
 
 Запуск:
-    python tools/build_full_db.py --data-dir data --pack tepl_seti
-    python tools/build_full_db.py --data-dir data --pack tepl_seti \
+    python tools/build_full_db.py --data-dir data --pack tepl_seti,energo
+    python tools/build_full_db.py --data-dir data --pack tepl_seti,energo \
         --base-url <URL asset normai.db>
 """
 
@@ -31,16 +31,42 @@ ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT))
 
 # Приоритетные документы: полный текст ЗАМЕНЯЕТ ключевые разделы корпуса.
-# URL берутся из реестра пакета (normai/packs.py).
-FORCE_FULL_IMPORT_TEPL = [
-    "СП 124.13330.2012",   # приложения А, Б, В, Г, Д с таблицами расстояний
-    "СНиП 41-02-2003",     # приложение Б* (отменён, но его цитируют в экспертизе)
-    "СП 61.13330.2012",    # тепловая изоляция
-    "СП 60.13330.2016",    # отопление, вентиляция
-    "СП 73.13330.2016",    # внутренние санитарно-технические системы
-    "СП 265.1325800.2016", # коллекторы коммуникационные
-    "ГОСТ 30732-2020",     # ППУ-трубопроводы
-]
+# URL берутся из реестра пакета (normai/packs.py). С v1.6 сборка релиза
+# идёт по НЕСКОЛЬКИМ пакетам: без energo-документов у ПУЭ 7 и СП 76 в базе
+# оставались только реестровые записи без текстов, и ИИ отвечал
+# «нет данных» на вопросы про кабели, заземление и электроустановки.
+FORCE_FULL_IMPORT = {
+    "tepl_seti": [
+        "СП 124.13330.2012",   # приложения А, Б, В, Г, Д с таблицами расстояний
+        "СНиП 41-02-2003",     # приложение Б* (отменён, но его цитируют в экспертизе)
+        "СП 61.13330.2012",    # тепловая изоляция
+        "СП 60.13330.2016",    # отопление, вентиляция
+        "СП 73.13330.2016",    # внутренние санитарно-технические системы
+        "СП 265.1325800.2016", # коллекторы коммуникационные
+        "ГОСТ 30732-2020",     # ППУ-трубопроводы
+    ],
+    "energo": [
+        "ПУЭ 7",                        # Правила устройства электроустановок, 7-е изд.
+        "СП 76.13330.2016",             # электроустановки зданий и помещений
+        "СП 256.1325800.2016",          # электроустановки жилых/общественных зданий
+        "СП 423.1325800.2018",          # заземление и защита от молнии
+        "ГОСТ Р 50571.5.54-2013",       # заземляющие устройства
+        "СП 52.13330.2016",             # естественное и искусственное освещение
+        "СП 89.13330.2016",             # котельные
+        "СП 62.13330.2011",             # газораспределительные системы
+        "ГОСТ 12.1.030-81",             # защитное заземление, зануление
+        "ГОСТ 14254-2015",              # степени защиты IP
+        "РД 34.21.122-87",              # молниезащита
+    ],
+}
+
+# Объём полных текстов, ниже которого сборка кричит в лог (не роняет CI,
+# но релиз надо проверять глазами): у ПУЭ 7 больше 1700 пунктов — если
+# импортировалось меньше 300, страница-источник, скорее всего, изменилась.
+MIN_CLAUSES_WARNING = {
+    "ПУЭ 7": 300,
+    "СП 76.13330.2016": 150,
+}
 
 
 def _log(msg: str) -> None:
@@ -83,6 +109,16 @@ def _import_full_text_keep_existing(conn, url: str, fallback_code: str) -> dict:
         m = _re.search(r"([А-ЯЁ][а-яё]+\s+[\d./]+[-–]\d{2,4})", title or "")
         code = m.group(1) if m else fallback_code
 
+    # Приоритет реестра: если код из заголовка страницы не совпал с кодом
+    # документа реестра (у ПУЭ 7 заголовок meganorm не содержит «ПУЭ 7»),
+    # привязываем пункты к документу реестра — иначе ИИ не найдёт текст.
+    if fallback_code and code != fallback_code:
+        frow = conn.execute(
+            "SELECT id FROM documents WHERE code = ?", (fallback_code,)
+        ).fetchone()
+        if frow:
+            code = fallback_code
+
     clauses = split_clauses(soup_text(html))
     row = conn.execute(
         "SELECT id FROM documents WHERE code = ?", (code,)
@@ -110,7 +146,7 @@ def _import_full_text_keep_existing(conn, url: str, fallback_code: str) -> dict:
 def main() -> int:
     ap = argparse.ArgumentParser()
     ap.add_argument("--data-dir", default=str(ROOT / "data"))
-    ap.add_argument("--pack", default="tepl_seti")
+    ap.add_argument("--pack", default="tepl_seti,energo")
     ap.add_argument("--base-url", default=os.environ.get("BASE_DB_URL", ""))
     ap.add_argument(
         "--no-fetch",
@@ -119,6 +155,8 @@ def main() -> int:
     )
     ap.add_argument("--out", default="normai.db", help="имя итогового файла в data-dir")
     args = ap.parse_args()
+
+    pack_names = [p.strip() for p in args.pack.split(",") if p.strip()]
 
     data_dir = Path(args.data_dir).resolve()
     os.environ["NORMAI_DATA"] = str(data_dir)
@@ -151,49 +189,59 @@ def main() -> int:
     # connect() сам создаёт схему, если файла ещё нет
     conn = connect(db_path)
 
-    # --- 2) реестр + локальный корпус пакета ------------------------------
+    # --- 2) реестр + локальный корпус каждого пакета ----------------------
     from normai.packs import get_pack, register_pack_docs
 
-    pack = get_pack(args.pack)
-    if not pack:
-        _log(f"Неизвестный пакет: {args.pack}")
-        return 1
-    reg = register_pack_docs(conn, args.pack)
-    _log(f"Реестр пакета «{pack['title']}»: +{reg['added']} (всего {reg['total']})")
+    packs = {}
+    for pack_name in pack_names:
+        pack = get_pack(pack_name)
+        if not pack:
+            _log(f"Неизвестный пакет: {pack_name}")
+            return 1
+        packs[pack_name] = pack
+        reg = register_pack_docs(conn, pack_name)
+        _log(f"Реестр пакета «{pack['title']}»: +{reg['added']} (всего {reg['total']})")
 
-    from normai.ingest.markdown_doc import import_markdown_file
+        from normai.ingest.markdown_doc import import_markdown_file
 
-    corpus_dir = ROOT / "corpus" / args.pack
-    if corpus_dir.is_dir():
-        for md in sorted(corpus_dir.glob("*.md")):
-            try:
-                r = import_markdown_file(conn, md, source=f"pack:{args.pack}")
-                _log(f"Корпус: {md.name} — {r['clauses']} пунктов")
-            except Exception as exc:  # noqa: BLE001
-                _log(f"ОШИБКА корпуса {md.name}: {exc}")
+        corpus_dir = ROOT / "corpus" / pack_name
+        if corpus_dir.is_dir():
+            for md in sorted(corpus_dir.glob("*.md")):
+                try:
+                    r = import_markdown_file(conn, md, source=f"pack:{pack_name}")
+                    _log(f"Корпус: {md.name} — {r['clauses']} пунктов")
+                except Exception as exc:  # noqa: BLE001
+                    _log(f"ОШИБКА корпуса {md.name}: {exc}")
 
     # --- 3) полные тексты приоритетных документов -------------------------
     if not args.no_fetch:
         # ВАЖНО: импорт БЕЗ удаления существующих пунктов — корпусные
         # приложения А.1/А.3 обязаны выжить, полный текст только добавляет
         # разделы и приложения (дубликаты путей чистятся ниже).
-        force = FORCE_FULL_IMPORT_TEPL if args.pack == "tepl_seti" else []
-        for code in force:
-            meta = next(
-                (d for d in pack["docs"] if d.get("code") == code), None
-            )
-            if not meta or not meta.get("url"):
-                _log(f"Полный текст: {code} — нет URL в реестре, пропускаю")
-                continue
-            try:
-                res = _import_full_text_keep_existing(conn, meta["url"], code)
-                _log(
-                    f"Полный текст: {code} — +{res['clauses']} пунктов "
-                    f"(как «{res['code']}»)"
+        for pack_name, pack in packs.items():
+            force = FORCE_FULL_IMPORT.get(pack_name, [])
+            for code in force:
+                meta = next(
+                    (d for d in pack["docs"] if d.get("code") == code), None
                 )
-            except Exception as exc:  # noqa: BLE001 — один документ не рвёт сборку
-                conn.rollback()
-                _log(f"ОШИБКА полного текста {code}: {exc}")
+                if not meta or not meta.get("url"):
+                    _log(f"Полный текст: {code} — нет URL в реестре, пропускаю")
+                    continue
+                try:
+                    res = _import_full_text_keep_existing(conn, meta["url"], code)
+                    _log(
+                        f"Полный текст: {code} — +{res['clauses']} пунктов "
+                        f"(как «{res['code']}»)"
+                    )
+                    low = MIN_CLAUSES_WARNING.get(code)
+                    if low and res["clauses"] < low:
+                        _log(
+                            f"ВНИМАНИЕ: {code} — всего {res['clauses']} пунктов "
+                            f"(ожидалось ≥ {low}); источник мог измениться"
+                        )
+                except Exception as exc:  # noqa: BLE001 — один документ не рвёт сборку
+                    conn.rollback()
+                    _log(f"ОШИБКА полного текста {code}: {exc}")
 
         # дедупликация: один пункт на (документ, путь) — приоритет у
         # первого вхождения (корпусных пунктов); лишние строки и их FTS
@@ -223,12 +271,17 @@ def main() -> int:
         "WHERE d.code LIKE '%124.13330%' AND (c.path LIKE 'А.%' OR c.path LIKE 'Б.%' "
         "OR lower(substr(c.text,1,8)) LIKE 'таблица%')"
     ).fetchone()[0]
+    pue_clauses = conn.execute(
+        "SELECT COUNT(*) FROM clauses c JOIN documents d ON d.id = c.doc_id "
+        "WHERE d.code LIKE '%ПУЭ%'"
+    ).fetchone()[0]
     summary = {
         "db": str(db_path),
         "documents": docs,
         "clauses": clauses,
         "appendix_clauses": appendices,
         "sp124_appendices": sp124_appendix,
+        "pue_clauses": pue_clauses,
         "size_mb": round(db_path.stat().st_size / (1024 * 1024), 1),
     }
     print("SUMMARY " + json.dumps(summary, ensure_ascii=False), flush=True)
