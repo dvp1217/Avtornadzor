@@ -157,6 +157,28 @@ def _import_full_text_keep_existing(conn, url: str, fallback_code: str) -> dict:
     return {"code": code, "clauses": n, "doc_id": doc_id, "url": url}
 
 
+def _emit_diagnostic_annotations(summary: dict, gate: str) -> None:
+    """Диагностику — в annotations чек-рана (читаются через api.github.com).
+
+    Логи Actions и артефакты из песочницы недоступны (EOF), а summary
+    шага через API не отдаётся. Строки ::notice:: / ::error:: GitHub
+    превращает в аннотации check-run — их видно всегда.
+    """
+    print(
+        "::notice::FULLTEXT "
+        + json.dumps(summary.get("fulltext", {}), ensure_ascii=False),
+        flush=True,
+    )
+    errs = summary.get("fulltext_errors", {})
+    if errs:
+        print(
+            "::error::FULLTEXT_ERRORS "
+            + json.dumps(errs, ensure_ascii=False)[:1200],
+            flush=True,
+        )
+    print(f"::error::GATE {gate}", flush=True)
+
+
 def main() -> int:
     ap = argparse.ArgumentParser()
     ap.add_argument("--data-dir", default=str(ROOT / "data"))
@@ -311,6 +333,7 @@ def main() -> int:
     # жёсткие требования: приложения СП 124 и текст ПУЭ обязаны быть в базе
     if sp124_appendix == 0 and not args.no_fetch:
         _log("ПРОВАЛ: в базе нет приложений СП 124 — проверь импорт")
+        _emit_diagnostic_annotations(summary, f"sp124_appendices=0 pue={pue_clauses}")
         return 2
     low_pue = MIN_CLAUSES_WARNING.get("ПУЭ 7")
     if not args.no_fetch and low_pue and pue_clauses < low_pue:
@@ -318,6 +341,7 @@ def main() -> int:
             f"ПРОВАЛ: у ПУЭ {pue_clauses} пунктов (< {low_pue}) — "
             "релиз без текста ПУЭ выпускать нельзя"
         )
+        _emit_diagnostic_annotations(summary, f"pue_clauses={pue_clauses} < {low_pue}")
         return 3
     return 0
 
