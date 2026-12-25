@@ -30,6 +30,27 @@ STATUS_TITLES = {
     "unknown": ("статус не проверен", ft.Colors.GREY_400),
 }
 
+
+def _page_width(page) -> float:
+    """Ширина окна/экрана (0, если неизвестна — веб/мобайл до первого кадра)."""
+    try:
+        return float(getattr(page, "width", 0) or 0)
+    except Exception:  # noqa: BLE001
+        return 0.0
+
+
+def _compact(page) -> bool:
+    """Узкий экран (телефон-портрет или узкое окно): компактная вёрстка."""
+    return 0 < _page_width(page) < 620
+
+
+def _dialog_width(page, desired: float = 560.0) -> float:
+    """Ширина диалога: желаемая, но не шире экрана минус поля."""
+    w = _page_width(page)
+    if w <= 0:
+        return desired
+    return max(260.0, min(desired, w - 24.0))
+
 # Чипы тем (акцент — тепловые сети)
 TOPIC_CHIPS: list[tuple[str | None, str]] = [
     (None, "Все нормы"),
@@ -268,15 +289,20 @@ class App:
                     ft.Icon(ft.Icons.GAVEL, color=ft.Colors.WHITE, size=26),
                     ft.Text(
                         APP_TITLE,
-                        size=20,
+                        size=13 if _compact(page) else 20,
                         weight=ft.FontWeight.BOLD,
                         color=ft.Colors.WHITE,
+                        # многоточие вместо разрыва слова на узких экранах
+                        overflow=ft.TextOverflow.ELLIPSIS,
+                        tooltip=APP_TITLE,
                         expand=True,
                     ),
                     ft.Text(
                         f"v{__version__}",
                         size=12,
                         color=ft.Colors.BLUE_100,
+                        # на телефоне версия видна в диалоге настроек
+                        visible=not _compact(page),
                     ),
                     ft.IconButton(
                         icon=ft.Icons.SYNC,
@@ -309,15 +335,31 @@ class App:
         # ВАЖНО: без wrap=True и без Container(expand=True) — Expanded внутри
         # Wrap недопустим в Flutter: на desktop раскладка падала и серый
         # «ошибочный» блок закрывал всё ниже (чипы, область результатов).
-        controls_row = ft.Row(
-            [
-                self.ai_switch,
-                self.ai_state,
-                self.offline_switch,
-                self.offline_state,
-            ],
-            vertical_alignment=ft.CrossAxisAlignment.CENTER,
-        )
+        # Узкий экран: переключатели в одну строку, статус-текст — своей
+        # строкой на всю ширину (иначе зажимался в колонку 4 строки).
+        if _compact(page):
+            controls_row = ft.Column(
+                [
+                    ft.Row(
+                        [self.ai_switch, self.offline_switch],
+                        spacing=28,
+                        vertical_alignment=ft.CrossAxisAlignment.CENTER,
+                    ),
+                    self.ai_state,
+                    self.offline_state,
+                ],
+                spacing=4,
+            )
+        else:
+            controls_row = ft.Row(
+                [
+                    self.ai_switch,
+                    self.ai_state,
+                    self.offline_switch,
+                    self.offline_state,
+                ],
+                vertical_alignment=ft.CrossAxisAlignment.CENTER,
+            )
 
         # чипы тематических пакетов (акцент — тепловые сети)
         chips = []
@@ -891,7 +933,7 @@ class App:
                 ]
             ),
             content=ft.Container(
-                width=640,
+                width=_dialog_width(self.page, 640),
                 content=ft.Column(
                     [
                         ft.Text(h.doc_title, size=13, color=ft.Colors.GREY_700),
@@ -1505,7 +1547,7 @@ class App:
         dlg = ft.AlertDialog(
             title=ft.Text("Проверка документа на недействующие нормы"),
             content=ft.Container(
-                width=680,
+                width=_dialog_width(self.page, 680),
                 content=ft.Column(
                     [
                         ft.Text(
@@ -1564,21 +1606,21 @@ class App:
             label="Модель", value=settings["llm_model"]
         )
         self.status_switch = ft.Switch(
-            label="Онлайн-проверка статусов (protect.gost.ru, ФЦС)",
+            label="Онлайн-проверка статусов",
             value=settings.get("status_check_enabled", True),
         )
         self.auto_update_switch = ft.Switch(
-            label="Автообновление: проверять новую версию при запуске",
+            label="Проверять обновления при запуске",
             value=settings.get("auto_update_check", True),
         )
         self.auto_install_switch = ft.Switch(
-            label="Устанавливать обновления автоматически (без подтверждения)",
+            label="Устанавливать обновления автоматически",
             value=settings.get("auto_install_updates", False),
         )
         dlg = ft.AlertDialog(
             title=ft.Text("Настройки"),
             content=ft.Container(
-                width=560,
+                width=_dialog_width(self.page, 560),
                 content=ft.Column(
                     [
                         ft.Text(
@@ -1591,8 +1633,24 @@ class App:
                         self.url_field,
                         self.model_field,
                         self.status_switch,
+                        ft.Text(
+                            "Сверка статусов в реестрах protect.gost.ru и ФЦС",
+                            size=11,
+                            color=ft.Colors.GREY_600,
+                        ),
                         self.auto_update_switch,
+                        ft.Text(
+                            "Новая версия программы и базы проверяется при старте",
+                            size=11,
+                            color=ft.Colors.GREY_600,
+                        ),
                         self.auto_install_switch,
+                        ft.Text(
+                            "Только Windows: после выхода программа сама заменит "
+                            "файлы и перезапустится",
+                            size=11,
+                            color=ft.Colors.GREY_600,
+                        ),
                         ft.Divider(height=1),
                         ft.Row(
                             [
@@ -1610,7 +1668,8 @@ class App:
                             wrap=True,
                         ),
                     ],
-                    spacing=12,
+                    spacing=8,
+                    scroll=ft.ScrollMode.AUTO,
                 ),
             ),
         )
