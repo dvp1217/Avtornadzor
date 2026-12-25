@@ -228,12 +228,12 @@ def main() -> int:
                     _log(f"ОШИБКА корпуса {md.name}: {exc}")
 
     # --- 3) полные тексты приоритетных документов -------------------------
+    fulltext_counts: dict[str, int] = {}
+    fulltext_errors: dict[str, str] = {}
     if not args.no_fetch:
         # ВАЖНО: импорт БЕЗ удаления существующих пунктов — корпусные
         # приложения А.1/А.3 обязаны выжить, полный текст только добавляет
         # разделы и приложения (дубликаты путей чистятся ниже).
-        fulltext_counts: dict[str, int] = {}
-        fulltext_errors: dict[str, str] = {}
         for pack_name, pack in packs.items():
             force = FORCE_FULL_IMPORT.get(pack_name, [])
             for code in force:
