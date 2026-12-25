@@ -42,6 +42,43 @@ def test_bundled_flet_build_without_sys_frozen(monkeypatch, tmp_path):
     assert "xcopy" in script
 
 
+def test_update_script_restarts_with_app_cwd(monkeypatch, tmp_path):
+    """Приложение перезапускается с cwd каталога программы (белый экран после
+    обновления возникал, когда cmd стартовал из data/updates)."""
+    monkeypatch.setattr(sys, "frozen", False, raising=False)
+    monkeypatch.setattr(sys, "executable", str(tmp_path / "iinzhener.exe"))
+    zip_path = tmp_path / "win.zip"
+    _make_zip_with_exe(zip_path)
+
+    script = prepare_windows_update(zip_path).read_text("utf-8")
+    assert 'cd /d "%APP%"' in script
+    assert 'start "" /D "%APP%" "%EXE%"' in script
+
+
+def test_update_script_self_delete_without_cmd_error(monkeypatch, tmp_path):
+    """Самоудаление трюком (goto) 2>nul — без «The batch file cannot be found»."""
+    monkeypatch.setattr(sys, "frozen", False, raising=False)
+    monkeypatch.setattr(sys, "executable", str(tmp_path / "iinzhener.exe"))
+    zip_path = tmp_path / "win.zip"
+    _make_zip_with_exe(zip_path)
+
+    script = prepare_windows_update(zip_path).read_text("utf-8")
+    assert '(goto) 2>nul & del "%~f0"' in script
+    assert 'del "%~f0"' not in script.replace('(goto) 2>nul & del "%~f0"', "")
+
+
+def test_update_script_writes_log(monkeypatch, tmp_path):
+    """Ход обновления пишется в data/update.log — диагностика после факта."""
+    monkeypatch.setattr(sys, "frozen", False, raising=False)
+    monkeypatch.setattr(sys, "executable", str(tmp_path / "iinzhener.exe"))
+    zip_path = tmp_path / "win.zip"
+    _make_zip_with_exe(zip_path)
+
+    script = prepare_windows_update(zip_path).read_text("utf-8")
+    assert "update.log" in script
+    assert "XCOPY FAILED" in script  # ошибка копирования не теряется молча
+
+
 def test_pyinstaller_frozen_still_works(monkeypatch, tmp_path):
     monkeypatch.setattr(sys, "frozen", True, raising=False)
     monkeypatch.setattr(sys, "executable", str(tmp_path / "app.exe"))

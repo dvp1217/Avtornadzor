@@ -1213,7 +1213,10 @@ class App:
             cmd = await asyncio.to_thread(prepare_windows_update, zip_path)
             import subprocess
 
-            subprocess.Popen(["cmd", "/c", str(cmd)])
+            # CREATE_NO_WINDOW: чёрное окно cmd при обновлении не показываем
+            subprocess.Popen(
+                ["cmd", "/c", str(cmd)], creationflags=0x08000000
+            )
             _snack(self.page, "Обновление устанавливается — программа перезапустится")
             await asyncio.sleep(1.5)
             self.stats_line.value = ""
