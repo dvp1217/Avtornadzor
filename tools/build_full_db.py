@@ -286,10 +286,17 @@ def main() -> int:
     }
     print("SUMMARY " + json.dumps(summary, ensure_ascii=False), flush=True)
 
-    # жёсткие требования: приложения СП 124 обязаны быть в базе
+    # жёсткие требования: приложения СП 124 и текст ПУЭ обязаны быть в базе
     if sp124_appendix == 0 and not args.no_fetch:
         _log("ПРОВАЛ: в базе нет приложений СП 124 — проверь импорт")
         return 2
+    low_pue = MIN_CLAUSES_WARNING.get("ПУЭ 7")
+    if not args.no_fetch and low_pue and pue_clauses < low_pue:
+        _log(
+            f"ПРОВАЛ: у ПУЭ {pue_clauses} пунктов (< {low_pue}) — "
+            "релиз без текста ПУЭ выпускать нельзя"
+        )
+        return 3
     return 0
 
 
